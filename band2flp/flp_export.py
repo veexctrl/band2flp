@@ -324,6 +324,111 @@ def _place_audio_channels_before_playlist(data: bytes, expected_channels: int) -
     return result
 
 
+def _flp_varint(value: int) -> bytes:
+    result = bytearray()
+    while value >= 128:
+        result.append((value & 127) | 128)
+        value >>= 7
+    result.append(value)
+    return bytes(result)
+
+
+def _fl25_audio_end_ms(length: int, ppq: int, tempo_bpm: float) -> float:
+    try:
+        if type(ppq) is not int or ppq <= 0 or length <= 0:
+            raise ValueError
+        tempo = Fraction(str(tempo_bpm))
+        if tempo <= 0:
+            raise ValueError
+        value = float(Fraction(length * 60000, ppq) / tempo)
+        # Quantize to the actual serialized float32 representation.
+        value = struct.unpack('<f', struct.pack('<f', value))[0]
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError
+        return value
+    except (ValueError, TypeError, OverflowError, struct.error, ZeroDivisionError) as exc:
+        raise FLPExportError('FL25 audio boundaries require finite positive length, PPQ and tempo') from exc
+
+
+def _serialize_fl25_playlist(data: bytes, *, ppq: int, tempo_bpm: float) -> bytes:
+    """Expand validated base rows using the synthetic FL25 native-save evidence.
+
+    PyFLP must validate its 32-byte intermediate first. The final 80-byte rows
+    must not be passed back through PyFLP 2.2.1's 32/60-byte adapter.
+    """
+    playlists = [span for span in _flp_event_spans(data) if span[0] == 233]
+    if len(playlists) != 1:
+        raise FLPExportError('FL25 output requires exactly one playlist event')
+    _, start, payload_start, end = playlists[0]
+    payload = data[payload_start:end]
+    if not payload or len(payload) % 32:
+        raise FLPExportError('FL25 conversion requires nonempty base-size playlist rows')
+    rows = []
+    for index, offset in enumerate(range(0, len(payload), 32), 1):
+        row = bytearray(payload[offset:offset + 32] + bytes(48))
+        pattern_base, item = struct.unpack_from('<HH', row, 4)
+        length = struct.unpack_from('<I', row, 8)[0]
+        if length == 0:
+            raise FLPExportError('FL25 playlist clips must have positive lengths')
+        if item <= pattern_base:
+            struct.pack_into('<ff', row, 24, 0.0, _fl25_audio_end_ms(length, ppq, tempo_bpm))
+        else:
+            struct.pack_into('<II', row, 24, 0, length)
+        struct.pack_into('<I', row, 32, index)
+        struct.pack_into('<f', row, 52, 1.0)
+        struct.pack_into('<d', row, 64, 1.0)
+        rows.append(row)
+    native_payload = b''.join(rows)
+    result = bytearray(data[:start] + bytes([233]) + _flp_varint(len(native_payload))
+                       + native_payload + data[end:])
+    struct.pack_into('<I', result, 18, len(result) - 22)
+    checked = bytes(result)
+    _validate_fl25_playlist(data, checked, ppq=ppq, tempo_bpm=tempo_bpm)
+    return checked
+
+
+def _validate_fl25_playlist(base: bytes, native: bytes, *, ppq: int, tempo_bpm: float) -> None:
+    """Independently check final row fields and byte preservation of other events."""
+    before, after = _flp_event_spans(base), _flp_event_spans(native)
+    if base[:18] != native[:18] or len(before) != len(after):
+        raise FLPExportError('FL25 conversion changed the project header or event count')
+    playlist_count = 0
+    for old, new in zip(before, after):
+        if old[0] != new[0]:
+            raise FLPExportError('FL25 conversion changed event order')
+        if old[0] != 233:
+            if base[old[1]:old[3]] != native[new[1]:new[3]]:
+                raise FLPExportError('FL25 conversion changed a non-playlist event')
+            continue
+        playlist_count += 1
+        a, b = base[old[2]:old[3]], native[new[2]:new[3]]
+        if not a or len(a) % 32 or len(b) != len(a) // 32 * 80:
+            raise FLPExportError('FL25 conversion changed playlist row count or stride')
+        for index in range(len(a) // 32):
+            prefix, row = a[index * 32:(index + 1) * 32], b[index * 80:(index + 1) * 80]
+            if row[:24] != prefix[:24]:
+                raise FLPExportError('FL25 conversion changed a clip reference, position or length')
+            base_id, item = struct.unpack_from('<HH', prefix, 4)
+            length = struct.unpack_from('<I', prefix, 8)[0]
+            if item <= base_id:
+                actual = struct.unpack_from('<ff', row, 24)
+                expected = (0.0, _fl25_audio_end_ms(length, ppq, tempo_bpm))
+            else:
+                actual = struct.unpack_from('<II', row, 24)
+                expected = (0, length)
+            if actual != expected:
+                raise FLPExportError('FL25 conversion changed explicit clip boundaries')
+            if (struct.unpack_from('<I', row, 32)[0] != index + 1
+                    or row[36:52] != bytes(16) or row[56:64] != bytes(8)
+                    or row[72:80] != bytes(8)
+                    or struct.unpack_from('<f', row, 52)[0] != 1.0
+                    or struct.unpack_from('<d', row, 64)[0] != 1.0):
+                raise FLPExportError('FL25 conversion changed the tested canonical row defaults')
+    if playlist_count != 1:
+        raise FLPExportError('FL25 verification requires exactly one playlist event')
+
+
+
 def _plan_midi_candidate_tracks(
     regions: list[Any], audio_rows: list[int], max_tracks: int, policy: str
 ) -> list[dict[str, Any]]:
@@ -813,6 +918,15 @@ def export_flp(
             if actual_notes != expected["_expected_notes"]:
                 raise FLPExportError("PyFLP round-trip changed MIDI candidate note data or channel assignment")
 
+        playlist_record_size = roundtrip_playlist._struct_size
+        playlist_layout_policy = 'legacy-base32'
+        if roundtrip.version.major == 25:
+            flp_tmp.write_bytes(_serialize_fl25_playlist(
+                flp_tmp.read_bytes(), ppq=roundtrip.ppq, tempo_bpm=roundtrip.tempo,
+            ))
+            playlist_record_size = 80
+            playlist_layout_policy = 'fl25-canonical80-explicit-boundaries'
+
         report = {
             "flp_version": str(roundtrip.version),
             **clock_report,
@@ -832,7 +946,13 @@ def export_flp(
             "midi_candidate_track_rows": len({item["playlist_track_index"] for item in midi_preview_items}),
             "midi_track_fallback_count": sum(item["track_policy_applied"] == "separate-fallback" for item in midi_preview_items),
             "playlist_items": expected_playlist_count,
-            "playlist_record_size": roundtrip_playlist._struct_size,
+            "playlist_record_size": playlist_record_size,
+            "playlist_layout_policy": playlist_layout_policy,
+            "playlist_intermediate_record_size": roundtrip_playlist._struct_size,
+            "playlist_validation": (
+                "PyFLP base32 roundtrip followed by bounded native80 field and event-preservation checks; current output has no native GUI verification"
+                if playlist_record_size == 80 else "PyFLP base32 roundtrip"
+            ),
             "duration_policy": length_policy,
             "compatibility_shim_used": shim_used,
             "project_warnings": list(project.warnings),
