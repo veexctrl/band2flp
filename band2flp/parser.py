@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .model import MediaReference, MidiNoteCandidate, Project, Region, Track, UnplacedMidiRegionCandidate
-from .caf import inspect_caf_loop_metadata
+from .zip_metadata import inspect_caf_zip_member
 
 MAX_TOTAL_UNCOMPRESSED = 1_000_000_000
 MAX_MEMBER_SIZE = 512_000_000
@@ -1269,18 +1269,9 @@ def parse_band(path: str | Path) -> Project:
                     if member not in loop_metadata_by_member:
                         try:
                             member_info = info_by_name[member]
-                            # Unencrypted ZIP_STORED members support fast seeks
-                            # over the sample payload. Metadata reads may still
-                            # prefetch a small adjacent buffer. Other ZIP modes
-                            # may read/decompress the entire payload on seek.
-                            safe_data_seek = (
-                                member_info.compress_type == zipfile.ZIP_STORED
-                                and not (member_info.flag_bits & 0x1)
+                            loop_metadata_by_member[member] = inspect_caf_zip_member(
+                                archive, member_info
                             )
-                            with archive.open(member_info) as source:
-                                loop_metadata_by_member[member] = inspect_caf_loop_metadata(
-                                    source, allow_data_seek=safe_data_seek
-                                )
                         except (
                             OSError, EOFError, zipfile.BadZipFile, RuntimeError,
                             NotImplementedError, lzma.LZMAError, zlib.error,
