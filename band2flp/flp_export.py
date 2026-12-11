@@ -102,12 +102,59 @@ def _validate_clock_roundtrip(roundtrip: Any, project: Project) -> dict[str, Any
     }
 
 
-def _beats_to_ticks(value: str, ppq: int, label: str) -> int:
+class _TimingAudit:
+    """Aggregate conversion errors without retaining musical coordinates."""
+    def __init__(self, policy: str = 'round') -> None:
+        if policy not in {'round', 'exact'}:
+            raise FLPExportError("timing policy must be 'round' or 'exact'")
+        self.policy = policy
+        self.field_count = 0
+        self.rounded_by_field: Counter[str] = Counter()
+        self.maximum_error = Fraction(0)
+
+    def observe(self, beats: Fraction, ticks: int, ppq: int, label: str) -> None:
+        error = abs(Fraction(ticks, ppq) - beats)
+        if error and self.policy == 'exact':
+            raise FLPExportError(f'exact timing policy cannot represent {label} at the template PPQ')
+        self.field_count += 1
+        if error:
+            self.rounded_by_field[label] += 1
+            self.maximum_error = max(self.maximum_error, error)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            'policy': self.policy,
+            'converted_field_count': self.field_count,
+            'rounded_field_count': sum(self.rounded_by_field.values()),
+            'rounded_fields_by_kind': dict(sorted(self.rounded_by_field.items())),
+            'maximum_absolute_error_beats': str(self.maximum_error),
+            'rounding': 'nearest integer tick, ties to even; positive durations use at least one tick',
+            'scope': 'Neutral beat values only; unresolved GarageBand fractional words are not interpreted.',
+        }
+
+
+
+def _beats_to_ticks(value: str, ppq: int, label: str, *, positive: bool = False,
+                    audit: _TimingAudit | None = None) -> int:
     """Convert an exact beat string to ticks without an intermediate float."""
     try:
-        return round(Fraction(value) * ppq)
+        if isinstance(value, bool):
+            raise ValueError
+        beats = Fraction(value)
     except (ValueError, ZeroDivisionError, TypeError, OverflowError) as exc:
-        raise FLPExportError(f"an audio region {label} is not a finite beat value") from exc
+        raise FLPExportError(f"an export {label} is not a finite beat value") from exc
+    if type(ppq) is not int or ppq <= 0:
+        raise FLPExportError('export PPQ must be a positive integer')
+    if beats < 0 or (positive and beats == 0):
+        raise FLPExportError(f'an export {label} must be {"positive" if positive else "nonnegative"}')
+    ticks = round(beats * ppq)
+    if positive:
+        ticks = max(1, ticks)
+    if ticks > 0xFFFFFFFF:
+        raise FLPExportError(f'an export {label} exceeds the supported tick range')
+    if audit is not None:
+        audit.observe(beats, ticks, ppq, label)
+    return ticks
 
 
 def _pack_midi_note_candidate(
@@ -498,6 +545,7 @@ def export_flp(
     length_policy: str = "reject-unknown",
     include_midi_candidates: bool = False,
     midi_track_policy: str = "separate",
+    timing_policy: str = "round",
 ) -> dict[str, Any]:
     """Export recovered audio starts using a user-supplied blank FLP template.
 
@@ -505,6 +553,7 @@ def export_flp(
     no known duration, the full source-file duration determines the FL clip
     length. No trim or loop information is inferred.
     """
+    timing_audit = _TimingAudit(timing_policy)
     if length_policy not in {"reject-unknown", "source-full"}:
         raise FLPExportError("length policy must be 'reject-unknown' or 'source-full'")
     if midi_track_policy not in {"separate", "candidate-bindings"}:
@@ -702,10 +751,12 @@ def export_flp(
                 velocity = int(note.velocity_candidate)
                 if not 0 <= key <= 131 or not 0 <= velocity <= 127:
                     raise FLPExportError("a MIDI candidate pitch or velocity is outside FL Studio's supported range")
-                position = _beats_to_ticks(note.onset_beats_candidate, ppq, "MIDI note onset")
-                duration = max(1, _beats_to_ticks(note.duration_beats_candidate, ppq, "MIDI note duration"))
+                position = _beats_to_ticks(note.onset_beats_candidate, ppq, "MIDI note onset", audit=timing_audit)
+                duration = _beats_to_ticks(note.duration_beats_candidate, ppq, "MIDI note duration", positive=True, audit=timing_audit)
                 if position < 0:
                     raise FLPExportError("negative MIDI note onsets are not supported")
+                if position + duration > 0xFFFFFFFF:
+                    raise FLPExportError("a MIDI note end exceeds the supported tick range")
                 note_positions.append(position + duration)
                 expected_notes.append((position, duration, key, velocity, channel_iid, 0x4000))
                 note_records.append(_pack_midi_note_candidate(
@@ -735,7 +786,7 @@ def export_flp(
                     UnicodeEvent(TrackID.Name, (plan["shared_name"] or midi_name).encode("utf-16-le") + b"\0\0"),
                 )
                 named_rows.add(playlist_row)
-            region_start = _beats_to_ticks(region.start_beats_candidate, ppq, "MIDI region start")
+            region_start = _beats_to_ticks(region.start_beats_candidate, ppq, "MIDI region start", audit=timing_audit)
             if region_start < 0:
                 raise FLPExportError("negative MIDI region starts are not supported")
             clip_length = max(note_positions)
@@ -783,20 +834,17 @@ def export_flp(
                 continue
             if region.start_beats is None:
                 raise FLPExportError("an audio region has no recovered start position")
-            start_ticks = _beats_to_ticks(region.start_beats, ppq, "start")
+            start_ticks = _beats_to_ticks(region.start_beats, ppq, "audio start", audit=timing_audit)
             if start_ticks < 0:
                 raise FLPExportError("negative audio region starts are not supported")
             if region.duration_beats is not None:
-                length_ticks = _beats_to_ticks(region.duration_beats, ppq, "duration")
+                length_ticks = _beats_to_ticks(region.duration_beats, ppq, "audio duration", positive=True, audit=timing_audit)
             else:
                 info = source_info[region.source]
-                length_ticks = round(
-                    Fraction(info.frames, info.sample_rate)
-                    * Fraction(str(fl_project.tempo))
-                    * ppq
-                    / 60
+                source_beats = Fraction(info.frames, info.sample_rate) * Fraction(str(fl_project.tempo)) / 60
+                length_ticks = _beats_to_ticks(
+                    str(source_beats), ppq, 'full-source placeholder duration', positive=True, audit=timing_audit,
                 )
-            length_ticks = max(1, length_ticks)
             iid = source_iid[region.source]
             playlist.append({
                 "position": start_ticks,
@@ -961,6 +1009,7 @@ def export_flp(
                 if playlist_record_size == 80 else "PyFLP base32 roundtrip"
             ),
             "duration_policy": length_policy,
+            "timing_quantization": timing_audit.to_dict(),
             "compatibility_shim_used": shim_used,
             "project_warnings": list(project.warnings),
             "clock_policy": "project-summary-only",
@@ -983,6 +1032,10 @@ def export_flp(
                 "MSeq text candidates are used as preview labels only; their role as a track or region name is unconfirmed."
             ] if any(" - " in item["display_name"] for item in midi_preview_items) else []),
         }
+        if timing_audit.rounded_by_field:
+            report['warnings'].append(
+                'Some neutral beat positions or durations were rounded to the template PPQ; see timing_quantization for counts and maximum error. Use exact timing policy to reject this loss.'
+            )
         if project.tempo_map or project.time_signatures:
             report["warnings"].append(
                 "Tempo/meter timeline candidates are preserved in the sidecar but are not written as FL timeline changes; only project-level tempo and meter are exported."
