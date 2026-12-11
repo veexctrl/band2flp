@@ -36,3 +36,8 @@ playback. Source-full remains an explicit approximation of region duration.
 This new validation supersedes statements that no FFmpeg is available for
 local synthetic tests; FFmpeg is not installed globally and production users
 still need to supply their own executable.
+
+A subsequent [synthetic AAC CAF test](synthetic-aac-caf-validation.md) also
+validates the input-decoding path through embedded/external export. It does
+not establish GarageBand-specific AAC priming or duration semantics. The
+earlier PCM-only scope above is retained as the original experiment.
