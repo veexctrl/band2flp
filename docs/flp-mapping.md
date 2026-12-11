@@ -10,6 +10,12 @@ Known muted audio regions are rejected pending validated FLP mute encoding.
 Unknown states remain distinct from known unmuted and are counted and warned
 about in the sidecar. See [the policy](audio-region-mute-policy.md).
 
+## Known audio track names
+
+Audio playlist rows preserve valid known neutral Track.name values, with
+explicit round-trip validation and generic fallbacks for unknown names.
+This does not establish GarageBand name decoding; see [name handling](flp-track-names.md).
+
 ## Current conversion coverage
 
 | GarageBand information | Current neutral representation | Export status |

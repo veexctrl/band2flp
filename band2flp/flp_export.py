@@ -536,6 +536,30 @@ def _plan_midi_candidate_tracks(
     return plans
 
 
+def _audio_track_names(project: Project) -> dict[int, str]:
+    """Use neutral names without inferring names from opaque source metadata."""
+    names: dict[int, str | None] = {}
+    for track in project.tracks:
+        if not any(region.kind == 'audio' for region in track.regions):
+            continue
+        name = track.name
+        if name is not None:
+            if not isinstance(name, str) or '\0' in name:
+                raise FLPExportError('audio track name must be text without embedded NUL')
+            try:
+                name.encode('utf-16-le')
+            except UnicodeEncodeError as exc:
+                raise FLPExportError('audio track name is not valid Unicode text') from exc
+            if not name.strip():
+                name = None
+        previous = names.get(track.index)
+        if previous is not None and name is not None and previous != name:
+            raise FLPExportError('audio tracks sharing an index have conflicting known names')
+        names[track.index] = previous if name is None else name
+    return {index: name if name is not None else f'GarageBand Track {index + 1:02d}'
+            for index, name in names.items()}
+
+
 def export_flp(
     project: Project,
     *,
@@ -577,6 +601,7 @@ def export_flp(
     )
     if not regions and not midi_regions:
         raise FLPExportError("the neutral model contains no supported audio or MIDI candidates to export")
+    audio_track_names = _audio_track_names(project)
     # Do not silently turn a known muted region into an audible clip. No FLP
     # mute bit is validated yet; a similarly named library property is not
     # evidence of an encoding. Keep unknown separate from known unmuted.
@@ -693,12 +718,12 @@ def export_flp(
 
     fl_tracks = list(arrangement.tracks)
     max_tracks = fl_project.arrangements.max_tracks
-    for index in sorted({track.index for track in project.tracks if any(r.kind == "audio" for r in track.regions)}):
+    for index in sorted(audio_track_names):
         fl_index = _fl_playlist_track_index(index, max_tracks)
         storage_index = _fl_track_event_storage_index(fl_index, max_tracks)
         fl_tracks[storage_index].events.insert(
             len(fl_tracks[storage_index].events) - 1,
-            UnicodeEvent(TrackID.Name, f"GarageBand Track {index + 1:02d}".encode("utf-16-le") + b"\0\0"),
+            UnicodeEvent(TrackID.Name, audio_track_names[index].encode("utf-16-le") + b"\0\0"),
         )
 
     ppq = fl_project.ppq
@@ -900,6 +925,13 @@ def export_flp(
         )
         flp_tmp.write_bytes(_place_audio_channels_before_playlist(flp_tmp.read_bytes(), expected_channel_count))
         roundtrip = pyflp.parse(str(flp_tmp))
+        checked_tracks = list(roundtrip.arrangements[0].tracks)
+        for index, expected_name in audio_track_names.items():
+            row = _fl_playlist_track_index(index, max_tracks)
+            # Names are inserted before the next TrackID.Data separator;
+            # the reparsed name belongs to the preceding visible row.
+            if checked_tracks[row].name != expected_name:
+                raise FLPExportError('PyFLP round-trip changed an audio playlist track name')
         clock_report = _validate_clock_roundtrip(roundtrip, project)
         channels_by_iid = {channel.iid: channel for channel in roundtrip.channels}
         for source, iid in source_iid.items():
