@@ -206,3 +206,12 @@ even when the original reference was external. Missing/ambiguous files remain
 unresolved. The item report states whether the explicit media binding came
 from an embedded reference or an external reference. See
 [external audio export](docs/external-audio-export.md) for validation limits.
+
+
+### Optional real-transcoder integration test
+
+Set `BAND2FLP_TEST_FFMPEG` to a local FFmpeg executable and
+`BAND2FLP_TEST_TEMPLATE` to a verified blank FLP to enable the real synthetic
+CAF-to-WAV-to-FLP regression test. See
+[validation scope](docs/real-transcode-validation.md). No user recordings
+are needed and no media binaries are stored in the repository.
