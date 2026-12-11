@@ -577,6 +577,14 @@ def export_flp(
     )
     if not regions and not midi_regions:
         raise FLPExportError("the neutral model contains no supported audio or MIDI candidates to export")
+    # Do not silently turn a known muted region into an audible clip. No FLP
+    # mute bit is validated yet; a similarly named library property is not
+    # evidence of an encoding. Keep unknown separate from known unmuted.
+    for region in regions:
+        if region.muted is not None and type(region.muted) is not bool:
+            raise FLPExportError('audio region mute state must be boolean or unknown')
+        if region.muted is True:
+            raise FLPExportError('known muted audio regions cannot be exported faithfully yet; FLP mute encoding is unverified')
     if length_policy == "reject-unknown" and any(region.duration_beats is None for region in regions):
         raise FLPExportError(
             "one or more GarageBand audio durations are unknown; pass --length-policy source-full "
@@ -1009,6 +1017,11 @@ def export_flp(
                 if playlist_record_size == 80 else "PyFLP base32 roundtrip"
             ),
             "duration_policy": length_policy,
+            "audio_region_mute_policy": {
+                'policy': 'reject-known-muted; unknown is not decoded',
+                'known_unmuted_region_count': sum(r.muted is False for r in regions),
+                'unknown_mute_region_count': sum(r.muted is None for r in regions),
+            },
             "timing_quantization": timing_audit.to_dict(),
             "compatibility_shim_used": shim_used,
             "project_warnings": list(project.warnings),
@@ -1035,6 +1048,10 @@ def export_flp(
         if timing_audit.rounded_by_field:
             report['warnings'].append(
                 'Some neutral beat positions or durations were rounded to the template PPQ; see timing_quantization for counts and maximum error. Use exact timing policy to reject this loss.'
+            )
+        if any(region.muted is None for region in regions):
+            report['warnings'].append(
+                'Audio region mute state is unknown for some regions; emitted clips use the default active state and may differ from GarageBand playback.'
             )
         if project.tempo_map or project.time_signatures:
             report["warnings"].append(

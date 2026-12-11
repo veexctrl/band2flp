@@ -4,6 +4,12 @@
 
 GarageBand parsing populates the neutral `Project`, `Track`, and `Region` model. The FLP writer consumes that model and must report fields that are missing or uncertain. It must not fill unknown region lengths or MIDI values with guesses.
 
+## Audio region mute limitation
+
+Known muted audio regions are rejected pending validated FLP mute encoding.
+Unknown states remain distinct from known unmuted and are counted and warned
+about in the sidecar. See [the policy](audio-region-mute-policy.md).
+
 ## Current conversion coverage
 
 | GarageBand information | Current neutral representation | Export status |
