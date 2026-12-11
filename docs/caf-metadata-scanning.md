@@ -29,3 +29,12 @@ path, not a claim about operating-system or disk buffering. Skipped sample
 bytes are not CRC-checked, so this is metadata inspection rather than full
 ZIP-member integrity validation. Synthetic malformed-input tests cover an
 oversized CAF data declaration and conflicting ZIP compression methods.
+
+The exporter's separate `audio_info` probe also uses bounded reads of CAF
+chunk headers, the fixed audio description, and the packet-table prefix.
+It skips sized payloads by seeking directly in the regular file it opens;
+it no longer reads a 1 MiB file prefix. Synthetic exact-range tests cover
+timing metadata both before and after a 1 MiB sample payload and an unknown-
+sized final data chunk. Invalid sizes, truncated headers, and non-finite
+sample rates produce export errors. These timing fields describe the source
+file and do not decode GarageBand region duration or source trimming.
