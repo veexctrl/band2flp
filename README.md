@@ -197,3 +197,12 @@ The sidecar now reports beat-to-tick rounding counts and maximum error. Use
 `--timing-policy exact` to reject values that cannot fit the template PPQ.
 This validates conversion of neutral timing values, not the unresolved
 GarageBand timing interpretation. See [timing precision](docs/flp-timing-quantization.md).
+
+
+### Resolved external audio during export
+
+`--source-root` mappings now continue through extraction into FLP export,
+even when the original reference was external. Missing/ambiguous files remain
+unresolved. The item report states whether the explicit media binding came
+from an embedded reference or an external reference. See
+[external audio export](docs/external-audio-export.md) for validation limits.

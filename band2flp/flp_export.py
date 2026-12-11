@@ -652,8 +652,12 @@ def export_flp(
         if candidate_path is None:
             raise FLPExportError("an audio region has no extracted media path")
         path = Path(candidate_path).expanduser().resolve()
-        if reference.package_member is None or not path.is_file():
-            raise FLPExportError("an audio region source is not uniquely embedded and extracted")
+        # Resolution is explicit in media_by_reference. The CLI fills this
+        # mapping only after embedded/source-root extraction succeeds; direct
+        # API callers may intentionally supply a resolved external source.
+        # Never turn the serialized reference itself into a filesystem path.
+        if not path.is_file():
+            raise FLPExportError("an audio region has no existing explicitly mapped media file")
         source_paths[region.source] = path
         if region.source not in source_info:
             source_info[region.source] = audio_info(path)
@@ -917,6 +921,11 @@ def export_flp(
                 "length_basis": "region-duration" if region.duration_beats is not None else "full-source-placeholder",
                 "placement_extent_beats_candidate": region.placement_extent_beats_candidate,
                 "media_file": source_paths[region.source].name,
+                "source_binding": (
+                    'embedded-reference-media-map'
+                    if reference_to_source[region.source].package_member is not None
+                    else 'explicit-external-media-map'
+                ),
             })
 
     if length_policy == "source-full":
