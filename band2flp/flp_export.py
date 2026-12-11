@@ -536,6 +536,26 @@ def _plan_midi_candidate_tracks(
     return plans
 
 
+def _set_playlist_track_name(arrangement: Any, row: int, name: str,
+                             track_id: Any, unicode_event: Any) -> None:
+    """Set one visible row's label using fresh separator-based event views."""
+    groups = list(arrangement.events.divide(track_id.Data, *track_id))
+    if not 0 <= row < len(groups) - 1:
+        raise FLPExportError('playlist track-name row is outside the supported template range')
+    events = groups[row]
+    if track_id.Name in events.ids:
+        # Preserve event structure while making every existing label agree.
+        # EventTree.pop mutates shared indexes and can desynchronize views.
+        for event in events:
+            if event.id == track_id.Name:
+                event.value = name
+    else:
+        # Inserting before the following separator gives this row the name.
+        groups[row + 1].insert(0, unicode_event(
+            track_id.Name, name.encode('utf-16-le') + b'\0\0',
+        ))
+
+
 def _audio_track_names(project: Project) -> dict[int, str]:
     """Use neutral names without inferring names from opaque source metadata."""
     names: dict[int, str | None] = {}
@@ -716,15 +736,10 @@ def export_flp(
         fl_project.arrangements.time_signature.num = project.time_signature[0]
         fl_project.arrangements.time_signature.beat = project.time_signature[1]
 
-    fl_tracks = list(arrangement.tracks)
     max_tracks = fl_project.arrangements.max_tracks
     for index in sorted(audio_track_names):
         fl_index = _fl_playlist_track_index(index, max_tracks)
-        storage_index = _fl_track_event_storage_index(fl_index, max_tracks)
-        fl_tracks[storage_index].events.insert(
-            len(fl_tracks[storage_index].events) - 1,
-            UnicodeEvent(TrackID.Name, audio_track_names[index].encode("utf-16-le") + b"\0\0"),
-        )
+        _set_playlist_track_name(arrangement, fl_index, audio_track_names[index], TrackID, UnicodeEvent)
 
     ppq = fl_project.ppq
     midi_preview_items: list[dict[str, Any]] = []
@@ -812,12 +827,10 @@ def export_flp(
             playlist_row = plan["playlist_track_index"]
             if playlist_row >= max_tracks:
                 raise FLPExportError("not enough empty FL Studio playlist tracks remain for MIDI candidates")
-            storage_index = _fl_track_event_storage_index(playlist_row, max_tracks)
+            _fl_track_event_storage_index(playlist_row, max_tracks)
             if playlist_row not in named_rows:
-                fl_tracks[storage_index].events.insert(
-                    len(fl_tracks[storage_index].events) - 1,
-                    UnicodeEvent(TrackID.Name, (plan["shared_name"] or midi_name).encode("utf-16-le") + b"\0\0"),
-                )
+                _set_playlist_track_name(arrangement, playlist_row, plan['shared_name'] or midi_name,
+                                         TrackID, UnicodeEvent)
                 named_rows.add(playlist_row)
             region_start = _beats_to_ticks(region.start_beats_candidate, ppq, "MIDI region start", audit=timing_audit)
             if region_start < 0:

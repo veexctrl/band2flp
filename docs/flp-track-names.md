@@ -27,3 +27,17 @@ track ordering and MIDI labeling retain their existing caveats. A fresh
 native FL Studio GUI check remains unavailable in this environment. Names
 stored in an exported project are user content; do not treat FLPs or their
 reports as anonymized public research artifacts.
+
+Templates can have empty playlists but pre-existing track labels. Naming now
+uses fresh separator-based groups, updates an existing label in place and
+updates every duplicate label to the same intended value while preserving event structure. Missing labels are inserted before the next
+track separator. The same setter is used for audio and MIDI-preview rows.
+Synthetic roundtrip tests verify named-template export, adjacent rows,
+repeated updates and agreement of duplicate labels. This corrects the earlier
+append-only handling, which could retain the old template label.
+
+An attempted duplicate-removal implementation disturbed shared PyFLP event
+indexes in the synthetic saved-output test. It was rejected before commit.
+Updating all existing label values avoids that index mutation. The verified
+suite now contains 296 tests and 52 subtests, with no skips in the configured
+environment. No native application behavior beyond prior evidence is claimed.
