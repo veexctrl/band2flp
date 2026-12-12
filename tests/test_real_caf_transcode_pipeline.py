@@ -76,6 +76,13 @@ class RealCafTranscodePipelineTests(unittest.TestCase):
                     self.assertEqual(any('Decoded WAV frame count differs' in warning
                                          for warning in summary['project_warnings']), mismatch)
                     sidecar = json.loads((case / 'output.flp.band2flp.json').read_text(encoding='utf-8'))
+                    self.assertEqual(len(sidecar['media_transcode_timing']), 1)
+                    persisted = sidecar['media_transcode_timing'][0]
+                    self.assertEqual(persisted['file'], 'audio-001.wav')
+                    self.assertEqual(persisted['reference_index'], 0)
+                    self.assertEqual(persisted['source_declared_frames'], declared_frames)
+                    self.assertEqual(persisted['decoded_frames'], frames)
+                    self.assertEqual(persisted['frame_counts_match_at_same_rate'], mismatch is False)
                     self.assertEqual(any('Decoded WAV frame count differs' in warning
                                          for warning in sidecar['project_warnings']), mismatch)
                     self.assertEqual(summary['playlist_items'], 1)

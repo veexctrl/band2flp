@@ -164,6 +164,11 @@ def main(argv: list[str] | None = None) -> int:
                 include_midi_candidates=args.include_midi_candidates or args.midi_only,
                 midi_track_policy=args.midi_track_policy,
                 timing_policy=args.timing_policy,
+                media_transcode_timing=[
+                    {'reference_index': entry['reference_index'], 'file': entry['file'],
+                     **entry['transcode_timing']}
+                    for entry in extraction.get('extracted', []) if 'transcode_timing' in entry
+                ],
             )
             report["media_extraction"] = {
                 "skipped": args.midi_only,

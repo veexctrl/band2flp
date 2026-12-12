@@ -534,6 +534,7 @@ def export_flp(
     include_midi_candidates: bool = False,
     midi_track_policy: str = "separate",
     timing_policy: str = "round",
+    media_transcode_timing: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Export recovered audio starts using a user-supplied blank FLP template.
 
@@ -1023,6 +1024,7 @@ def export_flp(
             "timing_quantization": timing_audit.to_dict(),
             "compatibility_shim_used": shim_used,
             "project_warnings": list(project.warnings),
+            "media_transcode_timing": copy.deepcopy(media_transcode_timing or []),
             "clock_policy": "project-summary-only",
             "source_tempo_map_candidates": list(project.tempo_map),
             "source_time_signature_candidates": list(project.time_signatures),

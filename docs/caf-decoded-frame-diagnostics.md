@@ -39,6 +39,10 @@ A same-rate mismatch adds a generic warning. The export CLI includes it in
 media_extraction and copies it into neutral project warnings before FLP
 export, so it survives in the saved sidecar's project_warnings. The CLI
 also retains the transcode timing summaries in its extraction report.
+The saved FLP sidecar also retains `media_transcode_timing` entries keyed by
+reference index and generated media filename, so declared and decoded counts
+can be inspected after the CLI output is gone. These entries are copied before
+sidecar publication and do not contain original source paths.
 No automatic priming/trim correction is performed and no region duration is
 promoted from either source count. Full-source placeholders use decoded WAV
 length and existing quantization policy. Project reports remain private user
