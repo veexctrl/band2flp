@@ -21,8 +21,11 @@ def read_audio_info(path: str | Path) -> AudioInfo:
     path = Path(path)
     if path.suffix.lower() in {".wav", ".wave"}:
         try:
-            with wave.open(str(path), "rb") as source:
-                frames, rate = source.getnframes(), source.getframerate()
+            # Avoid BufferedReader prefetch crossing from the WAV header into
+            # private sample data when this is only a timing inspection.
+            with path.open("rb", buffering=0) as raw:
+                with wave.open(raw, "rb") as source:
+                    frames, rate = source.getnframes(), source.getframerate()
         except (OSError, EOFError, wave.Error) as exc:
             raise AudioMetadataError(f"cannot read WAVE timing metadata: {path.name}") from exc
         if frames <= 0 or rate <= 0:

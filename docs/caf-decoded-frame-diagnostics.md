@@ -27,6 +27,10 @@ Timing inspection is now shared by media conversion and FLP export through
 band2flp/audio_metadata.py. Its bounded metadata reads do not decode sample
 payloads; the exporter retains its compatible AudioInfo/audio_info interface.
 Explicit transcoding still intentionally decodes the selected audio.
+WAVE timing inspection opens regular files without Python buffering so header
+reads do not prefetch sample bytes. A synthetic tracked-stream test confirms
+that the timing probe requests no bytes from the WAVE data payload; this is a
+Python-level read boundary, not a guarantee about operating-system caching.
 
 Each transcoded extraction entry retains transcode_timing with source-declared
 frames/rate when available, decoded frames/rate, and a same-rate frame equality
