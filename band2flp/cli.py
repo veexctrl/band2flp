@@ -101,6 +101,8 @@ def main(argv: list[str] | None = None) -> int:
         "--midi-track-policy", choices=("separate", "candidate-bindings"), default="separate",
         help="use separate MIDI preview rows, or group by provisional neutral track bindings",
     )
+    export.add_argument('--timing-policy', choices=('round', 'exact'), default='round',
+                        help='report tick rounding, or reject values not exactly representable at the template PPQ')
     args = parser.parse_args(argv)
     if getattr(args, "redact_raw_bytes", False) and not getattr(args, "json", False):
         parser.error("--redact-raw-bytes requires inspect --json")
@@ -160,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
                 length_policy=args.length_policy,
                 include_midi_candidates=args.include_midi_candidates or args.midi_only,
                 midi_track_policy=args.midi_track_policy,
+                timing_policy=args.timing_policy,
             )
             report["media_extraction"] = {
                 "skipped": args.midi_only,

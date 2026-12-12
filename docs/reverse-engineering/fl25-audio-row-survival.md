@@ -65,3 +65,32 @@ Do not claim that the current 32-byte exporter reliably preserves audio in
 FL Studio 2025. Validate corrected output through actual native load/save,
 including source association, start, length and note editability. Keep the
 GarageBand-side duration uncertainty separate from this FLP encoding issue.
+
+
+## Production integration update
+
+Version-25 template exports now validate PyFLP's base32 intermediate and then
+write canonical 80-byte playlist rows with explicit audio millisecond and MIDI
+tick boundaries. A separate bounded verifier checks final row fields, tails,
+counts and exact preservation of non-playlist events. Final rows are not
+reparsed through PyFLP 2.2.1's incompatible playlist adapter. Other template
+versions retain the legacy path. The sidecar reports final/intermediate
+strides and validation scope.
+
+Synthetic mixed-export tests check two same-source audio clips and one MIDI
+clip, corruption rejection, and alternate PPQ/tempo arithmetic. Current output
+still needs a fresh native load/save check: FL Studio is not installed here.
+Prior native-save evidence supports this tested encoding combination, not
+every possible project or GarageBand duration interpretation.
+
+The canonical tail is zero-filled apart from a positive ordinal u32 at +32,
+float32 one at +52 and float64 one at +64. Ordinals can be renumbered by
+native saves and are not stable identities. Explicit audio offsets are
+float32 start/end milliseconds; MIDI offsets use u32 ticks. Source-head
+trims, stretch and arbitrary extended row state remain unsupported.
+
+Port validation: 277 tests and 25 subtests pass with the verified synthetic
+blank template enabled. A fresh three-row mixed export preserves audio
+start/length pairs 0/192 and 384/288 and MIDI 768/336 at PPQ96. Headless
+idalib matches its complete 240-byte final playlist. No interactive IDA
+database or private song media is used for this validation.

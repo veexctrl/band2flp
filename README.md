@@ -189,3 +189,29 @@ Cross-format research references include [loov/logicx](https://github.com/loov/l
 The project owner also supplied private FL Studio 25 projects as local compatibility references for sample-backed channel and playlist structures. We used their structure to guide independent exporter code and aggregate-only probes; no FLP projects, media, sample paths, or project-specific values are included in the repository.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the research workflow and fixture privacy guidance, [docs/roadmap.md](docs/roadmap.md) for milestones, [docs/architecture.md](docs/architecture.md) for the parser/model/exporter boundary, [docs/band-format.md](docs/band-format.md) for observed format details, and [docs/flp-mapping.md](docs/flp-mapping.md) for FL Studio status.
+
+
+### Timing precision during export
+
+The sidecar now reports beat-to-tick rounding counts and maximum error. Use
+`--timing-policy exact` to reject values that cannot fit the template PPQ.
+This validates conversion of neutral timing values, not the unresolved
+GarageBand timing interpretation. See [timing precision](docs/flp-timing-quantization.md).
+
+
+### Resolved external audio during export
+
+`--source-root` mappings now continue through extraction into FLP export,
+even when the original reference was external. Missing/ambiguous files remain
+unresolved. The item report states whether the explicit media binding came
+from an embedded reference or an external reference. See
+[external audio export](docs/external-audio-export.md) for validation limits.
+
+
+### Optional real-transcoder integration test
+
+Set `BAND2FLP_TEST_FFMPEG` to a local FFmpeg executable and
+`BAND2FLP_TEST_TEMPLATE` to a verified blank FLP to enable the real synthetic
+CAF-to-WAV-to-FLP regression test. See
+[validation scope](docs/real-transcode-validation.md). No user recordings
+are needed and no media binaries are stored in the repository.

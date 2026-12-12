@@ -3,36 +3,58 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+import zipfile
 
-from band2flp.parser import BandFormatError, parse_band
-
-
-def _logic_payload_from_project(project: Any) -> bytes:
-    data = project.project_data
-    object_index = data.get("logic_song_object_index")
-    if not isinstance(object_index, int):
-        raise BandFormatError("projectData has no recognized logic-song object")
-    blobs = data.get("opaque_data_objects", [])
-    for blob in blobs:
-        if blob.get("object_index") == object_index and isinstance(blob.get("base64"), str):
-            try:
-                payload = base64.b64decode(blob["base64"], validate=True)
-            except (ValueError, TypeError) as exc:
-                raise BandFormatError("retained logic-song payload is invalid base64") from exc
-            if len(payload) != blob.get("length"):
-                raise BandFormatError("retained logic-song payload length does not match its summary")
-            return payload
-    raise BandFormatError("logic-song NSData payload was not retained")
+from band2flp.parser import (
+    BandFormatError, MAX_MEMBER_SIZE, _parse_chunk_stream,
+    _read_member, _safe_plist, _uid_index,
+)
 
 
 def load_logic_payload(path: str | Path) -> bytes:
-    """Load the retained logic-song NSData payload from a GarageBand package."""
-    return _logic_payload_from_project(parse_band(path))
+    """Read only projectData and resolve its Logic Song NSData object.
+
+    This is metadata-only selection, not validation of every package member.
+    Never call the full parser or open media to perform a structural diff.
+    """
+    with zipfile.ZipFile(path) as archive:
+        infos = archive.infolist()
+        if len({info.filename for info in infos}) != len(infos):
+            raise BandFormatError('package contains duplicate member names')
+        matches = [info for info in infos if info.filename == 'projectData'
+                   or info.filename.endswith('/projectData')]
+        if len(matches) != 1:
+            raise BandFormatError('projectData selection is missing or ambiguous')
+        info = matches[0]
+        if info.file_size < 0 or info.file_size > MAX_MEMBER_SIZE:
+            raise BandFormatError('projectData exceeds the metadata size limit')
+        if info.flag_bits & 1:
+            raise BandFormatError('encrypted projectData is unsupported')
+        root = _safe_plist(_read_member(archive, info), 'projectData')
+    if not isinstance(root, dict) or not isinstance(root.get('$objects'), list):
+        raise BandFormatError('projectData is not a recognized keyed archive')
+    objects = root['$objects']
+
+    def resolve(value: Any) -> Any:
+        index = _uid_index(value)
+        if type(index) is not int or not 0 <= index < len(objects):
+            raise BandFormatError('invalid Logic Song object reference')
+        return objects[index]
+
+    top = root.get('$top')
+    if not isinstance(top, dict):
+        raise BandFormatError('projectData has no recognized top object')
+    logic = resolve(top.get('DfDocument logic model'))
+    if not isinstance(logic, dict):
+        raise BandFormatError('projectData logic model is not an object')
+    song = resolve(logic.get('DfLogicModelLogicSong'))
+    if not isinstance(song, dict) or not isinstance(song.get('NS.data'), bytes):
+        raise BandFormatError('Logic Song NSData payload is missing')
+    return song['NS.data']
 
 
 def _chunk_payloads(data: dict[str, Any], raw: bytes) -> list[dict[str, Any]]:
@@ -94,7 +116,8 @@ def _changed_ranges(before: bytes, after: bytes) -> list[dict[str, Any]]:
     return ranges
 
 
-def compare_payloads(before_data: dict[str, Any], before: bytes, after_data: dict[str, Any], after: bytes) -> dict[str, Any]:
+def compare_payloads(before_data: dict[str, Any], before: bytes, after_data: dict[str, Any], after: bytes,
+                     *, summary_only: bool = False) -> dict[str, Any]:
     """Compare chunk payloads using a cautious type/group/ordinal alignment."""
     left = _chunk_payloads(before_data, before)
     right = _chunk_payloads(after_data, after)
@@ -102,6 +125,26 @@ def compare_payloads(before_data: dict[str, Any], before: bytes, after_data: dic
     old_map = {key(chunk): chunk for chunk in left}
     new_map = {key(chunk): chunk for chunk in right}
     common_keys = sorted(old_map.keys() & new_map.keys())
+    if summary_only:
+        def changed_count(a: bytes, b: bytes) -> int:
+            return sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))
+
+        unchanged = sum(old_map[k]['header'] == new_map[k]['header']
+                        and old_map[k]['payload'] == new_map[k]['payload'] for k in common_keys)
+        return {
+            'alignment': 'chunk type + candidate group field + ordinal within that pair',
+            'alignment_confidence': 'HYPOTHESIS; ordinal correspondence is not a semantic identity',
+            'insertion_warning': 'Insertions/deletions can shift ordinal matches and positional byte comparisons.',
+            'before_chunk_count': len(left), 'after_chunk_count': len(right),
+            'unchanged_matched_count': unchanged,
+            'modified_matched_count': len(common_keys) - unchanged,
+            'added_chunk_count': len(new_map.keys() - old_map.keys()),
+            'removed_chunk_count': len(old_map.keys() - new_map.keys()),
+            'matched_header_changed_byte_count': sum(changed_count(old_map[k]['header'], new_map[k]['header']) for k in common_keys),
+            'matched_payload_changed_byte_count': sum(changed_count(old_map[k]['payload'], new_map[k]['payload']) for k in common_keys),
+            'stream_header_changed_byte_count': changed_count(before[:24], after[:24]),
+            'privacy_note': 'Aggregate structural counts only; no payload bytes, identifiers, paths, strings or raw candidate values.',
+        }
     modified: list[dict[str, Any]] = []
     unchanged_count = 0
     for identity in common_keys:
@@ -123,6 +166,7 @@ def compare_payloads(before_data: dict[str, Any], before: bytes, after_data: dic
         })
     return {
         "alignment": "chunk type + candidate group field + ordinal within that pair",
+        "changed_stream_header_ranges": _changed_ranges(before[:24], after[:24]),
         "alignment_confidence": "HYPOTHESIS; ordinal correspondence is not a semantic identity",
         "insertion_warning": "Adding or deleting a same-type chunk in a group can shift later ordinal matches.",
         "before_chunk_count": len(left),
@@ -140,25 +184,26 @@ def compare_payloads(before_data: dict[str, Any], before: bytes, after_data: dic
     }
 
 
-def compare_projects(before_path: str | Path, after_path: str | Path) -> dict[str, Any]:
-    before_project = parse_band(before_path)
-    after_project = parse_band(after_path)
-    before_data = before_project.project_data
-    after_data = after_project.project_data
-    before_raw = _logic_payload_from_project(before_project)
-    after_raw = _logic_payload_from_project(after_project)
-    return compare_payloads(before_data, before_raw, after_data, after_raw)
+def compare_projects(before_path: str | Path, after_path: str | Path,
+                     *, summary_only: bool = False) -> dict[str, Any]:
+    before_raw, after_raw = load_logic_payload(before_path), load_logic_payload(after_path)
+    before_data = {'logic_song_chunk_stream': _parse_chunk_stream(before_raw)}
+    after_data = {'logic_song_chunk_stream': _parse_chunk_stream(after_raw)}
+    return compare_payloads(before_data, before_raw, after_data, after_raw, summary_only=summary_only)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="projectdata_diff")
     parser.add_argument("before", help="first GarageBand .band package")
     parser.add_argument("after", help="second GarageBand .band package")
+    parser.add_argument('--include-private-values', action='store_true',
+                        help='emit raw byte changes and candidate IDs; keep this output private')
     args = parser.parse_args(argv)
     try:
-        report = compare_projects(args.before, args.after)
-    except BandFormatError as exc:
-        parser.error(str(exc))
+        report = compare_projects(args.before, args.after, summary_only=not args.include_private_values)
+    except (BandFormatError, OSError, ValueError, zipfile.BadZipFile, RuntimeError):
+        print(json.dumps({'status': 'unable_to_compare'}))
+        return 2
     print(json.dumps(report, indent=2))
     return 0
 

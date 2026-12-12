@@ -31,13 +31,14 @@ class MidiOnlyExportTests(unittest.TestCase):
         ):
             result = main([
                 "export-flp", "synthetic.band", "preview.flp",
-                "--template", "blank.flp", "--midi-only",
+                "--template", "blank.flp", "--midi-only", "--timing-policy", "exact",
             ])
 
         report = json.loads(output.getvalue())
         self.assertEqual(result, 0)
         self.assertEqual(captured["project"].tracks, [])
         self.assertTrue(captured["kwargs"]["include_midi_candidates"])
+        self.assertEqual(captured["kwargs"]["timing_policy"], "exact")
         self.assertEqual(report["audio_channels"], 0)
         self.assertEqual(report["media_extraction"], {
             "skipped": True,

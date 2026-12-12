@@ -102,12 +102,59 @@ def _validate_clock_roundtrip(roundtrip: Any, project: Project) -> dict[str, Any
     }
 
 
-def _beats_to_ticks(value: str, ppq: int, label: str) -> int:
+class _TimingAudit:
+    """Aggregate conversion errors without retaining musical coordinates."""
+    def __init__(self, policy: str = 'round') -> None:
+        if policy not in {'round', 'exact'}:
+            raise FLPExportError("timing policy must be 'round' or 'exact'")
+        self.policy = policy
+        self.field_count = 0
+        self.rounded_by_field: Counter[str] = Counter()
+        self.maximum_error = Fraction(0)
+
+    def observe(self, beats: Fraction, ticks: int, ppq: int, label: str) -> None:
+        error = abs(Fraction(ticks, ppq) - beats)
+        if error and self.policy == 'exact':
+            raise FLPExportError(f'exact timing policy cannot represent {label} at the template PPQ')
+        self.field_count += 1
+        if error:
+            self.rounded_by_field[label] += 1
+            self.maximum_error = max(self.maximum_error, error)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            'policy': self.policy,
+            'converted_field_count': self.field_count,
+            'rounded_field_count': sum(self.rounded_by_field.values()),
+            'rounded_fields_by_kind': dict(sorted(self.rounded_by_field.items())),
+            'maximum_absolute_error_beats': str(self.maximum_error),
+            'rounding': 'nearest integer tick, ties to even; positive durations use at least one tick',
+            'scope': 'Neutral beat values only; unresolved GarageBand fractional words are not interpreted.',
+        }
+
+
+
+def _beats_to_ticks(value: str, ppq: int, label: str, *, positive: bool = False,
+                    audit: _TimingAudit | None = None) -> int:
     """Convert an exact beat string to ticks without an intermediate float."""
     try:
-        return round(Fraction(value) * ppq)
+        if isinstance(value, bool):
+            raise ValueError
+        beats = Fraction(value)
     except (ValueError, ZeroDivisionError, TypeError, OverflowError) as exc:
-        raise FLPExportError(f"an audio region {label} is not a finite beat value") from exc
+        raise FLPExportError(f"an export {label} is not a finite beat value") from exc
+    if type(ppq) is not int or ppq <= 0:
+        raise FLPExportError('export PPQ must be a positive integer')
+    if beats < 0 or (positive and beats == 0):
+        raise FLPExportError(f'an export {label} must be {"positive" if positive else "nonnegative"}')
+    ticks = round(beats * ppq)
+    if positive:
+        ticks = max(1, ticks)
+    if ticks > 0xFFFFFFFF:
+        raise FLPExportError(f'an export {label} exceeds the supported tick range')
+    if audit is not None:
+        audit.observe(beats, ticks, ppq, label)
+    return ticks
 
 
 def _pack_midi_note_candidate(
@@ -159,33 +206,40 @@ def audio_info(path: str | Path) -> AudioInfo:
 
     try:
         with path.open("rb") as source:
-            header = source.read(1024 * 1024)
+            end = source.seek(0, 2)
+            source.seek(0)
+            if source.read(8) != b'caff\0\x01\0\0':
+                raise FLPExportError('invalid CAF header')
+            sample_rate: int | None = None
+            frames: int | None = None
+            while source.tell() < end:
+                header = source.read(12)
+                if len(header) != 12:
+                    raise FLPExportError('truncated CAF chunk header')
+                tag, size = header[:4], struct.unpack_from('>q', header, 4)[0]
+                if size == -1 and tag == b'data':
+                    break
+                start = source.tell()
+                if size < 0 or size > end - start:
+                    raise FLPExportError('CAF chunk exceeds file bounds')
+                if tag == b'desc' and size >= 32:
+                    payload = source.read(32)
+                    if len(payload) != 32:
+                        raise FLPExportError('truncated CAF audio description')
+                    rate = struct.unpack_from('>d', payload)[0]
+                    if not math.isfinite(rate) or rate <= 0:
+                        raise FLPExportError('invalid CAF sample rate')
+                    sample_rate = round(rate)
+                elif tag == b'pakt' and size >= 24:
+                    payload = source.read(24)
+                    if len(payload) != 24:
+                        raise FLPExportError('truncated CAF packet table')
+                    frames = struct.unpack_from('>q', payload, 8)[0]
+                # This is a regular file opened here, not a ZipExtFile whose
+                # seek can read skipped payloads. Never read CAF sample bytes.
+                source.seek(start + size)
     except OSError as exc:
         raise FLPExportError(f"cannot read CAF timing metadata: {path.name}") from exc
-    if not header.startswith(b"caff"):
-        raise FLPExportError(f"invalid CAF header: {path.name}")
-
-    offset = 8
-    sample_rate: int | None = None
-    frames: int | None = None
-    while offset + 12 <= len(header):
-        tag = header[offset:offset + 4]
-        size = struct.unpack_from(">q", header, offset + 4)[0]
-        offset += 12
-        if size < 0:
-            break
-        if size > len(header) - offset:
-            # The audio data is often larger than this metadata-only read.
-            if tag == b"desc" and size >= 32 and offset + 32 <= len(header):
-                sample_rate = round(struct.unpack_from(">d", header, offset)[0])
-            elif tag == b"pakt" and size >= 24 and offset + 24 <= len(header):
-                frames = struct.unpack_from(">q", header, offset + 8)[0]
-            break
-        if tag == b"desc" and size >= 32:
-            sample_rate = round(struct.unpack_from(">d", header, offset)[0])
-        elif tag == b"pakt" and size >= 24:
-            frames = struct.unpack_from(">q", header, offset + 8)[0]
-        offset += size
 
     if sample_rate is None or frames is None or sample_rate <= 0 or frames <= 0:
         raise FLPExportError(f"CAF lacks a supported sample rate or valid-frame count: {path.name}")
@@ -324,6 +378,111 @@ def _place_audio_channels_before_playlist(data: bytes, expected_channels: int) -
     return result
 
 
+def _flp_varint(value: int) -> bytes:
+    result = bytearray()
+    while value >= 128:
+        result.append((value & 127) | 128)
+        value >>= 7
+    result.append(value)
+    return bytes(result)
+
+
+def _fl25_audio_end_ms(length: int, ppq: int, tempo_bpm: float) -> float:
+    try:
+        if type(ppq) is not int or ppq <= 0 or length <= 0:
+            raise ValueError
+        tempo = Fraction(str(tempo_bpm))
+        if tempo <= 0:
+            raise ValueError
+        value = float(Fraction(length * 60000, ppq) / tempo)
+        # Quantize to the actual serialized float32 representation.
+        value = struct.unpack('<f', struct.pack('<f', value))[0]
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError
+        return value
+    except (ValueError, TypeError, OverflowError, struct.error, ZeroDivisionError) as exc:
+        raise FLPExportError('FL25 audio boundaries require finite positive length, PPQ and tempo') from exc
+
+
+def _serialize_fl25_playlist(data: bytes, *, ppq: int, tempo_bpm: float) -> bytes:
+    """Expand validated base rows using the synthetic FL25 native-save evidence.
+
+    PyFLP must validate its 32-byte intermediate first. The final 80-byte rows
+    must not be passed back through PyFLP 2.2.1's 32/60-byte adapter.
+    """
+    playlists = [span for span in _flp_event_spans(data) if span[0] == 233]
+    if len(playlists) != 1:
+        raise FLPExportError('FL25 output requires exactly one playlist event')
+    _, start, payload_start, end = playlists[0]
+    payload = data[payload_start:end]
+    if not payload or len(payload) % 32:
+        raise FLPExportError('FL25 conversion requires nonempty base-size playlist rows')
+    rows = []
+    for index, offset in enumerate(range(0, len(payload), 32), 1):
+        row = bytearray(payload[offset:offset + 32] + bytes(48))
+        pattern_base, item = struct.unpack_from('<HH', row, 4)
+        length = struct.unpack_from('<I', row, 8)[0]
+        if length == 0:
+            raise FLPExportError('FL25 playlist clips must have positive lengths')
+        if item <= pattern_base:
+            struct.pack_into('<ff', row, 24, 0.0, _fl25_audio_end_ms(length, ppq, tempo_bpm))
+        else:
+            struct.pack_into('<II', row, 24, 0, length)
+        struct.pack_into('<I', row, 32, index)
+        struct.pack_into('<f', row, 52, 1.0)
+        struct.pack_into('<d', row, 64, 1.0)
+        rows.append(row)
+    native_payload = b''.join(rows)
+    result = bytearray(data[:start] + bytes([233]) + _flp_varint(len(native_payload))
+                       + native_payload + data[end:])
+    struct.pack_into('<I', result, 18, len(result) - 22)
+    checked = bytes(result)
+    _validate_fl25_playlist(data, checked, ppq=ppq, tempo_bpm=tempo_bpm)
+    return checked
+
+
+def _validate_fl25_playlist(base: bytes, native: bytes, *, ppq: int, tempo_bpm: float) -> None:
+    """Independently check final row fields and byte preservation of other events."""
+    before, after = _flp_event_spans(base), _flp_event_spans(native)
+    if base[:18] != native[:18] or len(before) != len(after):
+        raise FLPExportError('FL25 conversion changed the project header or event count')
+    playlist_count = 0
+    for old, new in zip(before, after):
+        if old[0] != new[0]:
+            raise FLPExportError('FL25 conversion changed event order')
+        if old[0] != 233:
+            if base[old[1]:old[3]] != native[new[1]:new[3]]:
+                raise FLPExportError('FL25 conversion changed a non-playlist event')
+            continue
+        playlist_count += 1
+        a, b = base[old[2]:old[3]], native[new[2]:new[3]]
+        if not a or len(a) % 32 or len(b) != len(a) // 32 * 80:
+            raise FLPExportError('FL25 conversion changed playlist row count or stride')
+        for index in range(len(a) // 32):
+            prefix, row = a[index * 32:(index + 1) * 32], b[index * 80:(index + 1) * 80]
+            if row[:24] != prefix[:24]:
+                raise FLPExportError('FL25 conversion changed a clip reference, position or length')
+            base_id, item = struct.unpack_from('<HH', prefix, 4)
+            length = struct.unpack_from('<I', prefix, 8)[0]
+            if item <= base_id:
+                actual = struct.unpack_from('<ff', row, 24)
+                expected = (0.0, _fl25_audio_end_ms(length, ppq, tempo_bpm))
+            else:
+                actual = struct.unpack_from('<II', row, 24)
+                expected = (0, length)
+            if actual != expected:
+                raise FLPExportError('FL25 conversion changed explicit clip boundaries')
+            if (struct.unpack_from('<I', row, 32)[0] != index + 1
+                    or row[36:52] != bytes(16) or row[56:64] != bytes(8)
+                    or row[72:80] != bytes(8)
+                    or struct.unpack_from('<f', row, 52)[0] != 1.0
+                    or struct.unpack_from('<d', row, 64)[0] != 1.0):
+                raise FLPExportError('FL25 conversion changed the tested canonical row defaults')
+    if playlist_count != 1:
+        raise FLPExportError('FL25 verification requires exactly one playlist event')
+
+
+
 def _plan_midi_candidate_tracks(
     regions: list[Any], audio_rows: list[int], max_tracks: int, policy: str
 ) -> list[dict[str, Any]]:
@@ -377,6 +536,50 @@ def _plan_midi_candidate_tracks(
     return plans
 
 
+def _set_playlist_track_name(arrangement: Any, row: int, name: str,
+                             track_id: Any, unicode_event: Any) -> None:
+    """Set one visible row's label using fresh separator-based event views."""
+    groups = list(arrangement.events.divide(track_id.Data, *track_id))
+    if not 0 <= row < len(groups) - 1:
+        raise FLPExportError('playlist track-name row is outside the supported template range')
+    events = groups[row]
+    if track_id.Name in events.ids:
+        # Preserve event structure while making every existing label agree.
+        # EventTree.pop mutates shared indexes and can desynchronize views.
+        for event in events:
+            if event.id == track_id.Name:
+                event.value = name
+    else:
+        # Inserting before the following separator gives this row the name.
+        groups[row + 1].insert(0, unicode_event(
+            track_id.Name, name.encode('utf-16-le') + b'\0\0',
+        ))
+
+
+def _audio_track_names(project: Project) -> dict[int, str]:
+    """Use neutral names without inferring names from opaque source metadata."""
+    names: dict[int, str | None] = {}
+    for track in project.tracks:
+        if not any(region.kind == 'audio' for region in track.regions):
+            continue
+        name = track.name
+        if name is not None:
+            if not isinstance(name, str) or '\0' in name:
+                raise FLPExportError('audio track name must be text without embedded NUL')
+            try:
+                name.encode('utf-16-le')
+            except UnicodeEncodeError as exc:
+                raise FLPExportError('audio track name is not valid Unicode text') from exc
+            if not name.strip():
+                name = None
+        previous = names.get(track.index)
+        if previous is not None and name is not None and previous != name:
+            raise FLPExportError('audio tracks sharing an index have conflicting known names')
+        names[track.index] = previous if name is None else name
+    return {index: name if name is not None else f'GarageBand Track {index + 1:02d}'
+            for index, name in names.items()}
+
+
 def export_flp(
     project: Project,
     *,
@@ -386,6 +589,7 @@ def export_flp(
     length_policy: str = "reject-unknown",
     include_midi_candidates: bool = False,
     midi_track_policy: str = "separate",
+    timing_policy: str = "round",
 ) -> dict[str, Any]:
     """Export recovered audio starts using a user-supplied blank FLP template.
 
@@ -393,6 +597,7 @@ def export_flp(
     no known duration, the full source-file duration determines the FL clip
     length. No trim or loop information is inferred.
     """
+    timing_audit = _TimingAudit(timing_policy)
     if length_policy not in {"reject-unknown", "source-full"}:
         raise FLPExportError("length policy must be 'reject-unknown' or 'source-full'")
     if midi_track_policy not in {"separate", "candidate-bindings"}:
@@ -416,6 +621,15 @@ def export_flp(
     )
     if not regions and not midi_regions:
         raise FLPExportError("the neutral model contains no supported audio or MIDI candidates to export")
+    audio_track_names = _audio_track_names(project)
+    # Do not silently turn a known muted region into an audible clip. No FLP
+    # mute bit is validated yet; a similarly named library property is not
+    # evidence of an encoding. Keep unknown separate from known unmuted.
+    for region in regions:
+        if region.muted is not None and type(region.muted) is not bool:
+            raise FLPExportError('audio region mute state must be boolean or unknown')
+        if region.muted is True:
+            raise FLPExportError('known muted audio regions cannot be exported faithfully yet; FLP mute encoding is unverified')
     if length_policy == "reject-unknown" and any(region.duration_beats is None for region in regions):
         raise FLPExportError(
             "one or more GarageBand audio durations are unknown; pass --length-policy source-full "
@@ -438,8 +652,12 @@ def export_flp(
         if candidate_path is None:
             raise FLPExportError("an audio region has no extracted media path")
         path = Path(candidate_path).expanduser().resolve()
-        if reference.package_member is None or not path.is_file():
-            raise FLPExportError("an audio region source is not uniquely embedded and extracted")
+        # Resolution is explicit in media_by_reference. The CLI fills this
+        # mapping only after embedded/source-root extraction succeeds; direct
+        # API callers may intentionally supply a resolved external source.
+        # Never turn the serialized reference itself into a filesystem path.
+        if not path.is_file():
+            raise FLPExportError("an audio region has no existing explicitly mapped media file")
         source_paths[region.source] = path
         if region.source not in source_info:
             source_info[region.source] = audio_info(path)
@@ -522,15 +740,10 @@ def export_flp(
         fl_project.arrangements.time_signature.num = project.time_signature[0]
         fl_project.arrangements.time_signature.beat = project.time_signature[1]
 
-    fl_tracks = list(arrangement.tracks)
     max_tracks = fl_project.arrangements.max_tracks
-    for index in sorted({track.index for track in project.tracks if any(r.kind == "audio" for r in track.regions)}):
+    for index in sorted(audio_track_names):
         fl_index = _fl_playlist_track_index(index, max_tracks)
-        storage_index = _fl_track_event_storage_index(fl_index, max_tracks)
-        fl_tracks[storage_index].events.insert(
-            len(fl_tracks[storage_index].events) - 1,
-            UnicodeEvent(TrackID.Name, f"GarageBand Track {index + 1:02d}".encode("utf-16-le") + b"\0\0"),
-        )
+        _set_playlist_track_name(arrangement, fl_index, audio_track_names[index], TrackID, UnicodeEvent)
 
     ppq = fl_project.ppq
     midi_preview_items: list[dict[str, Any]] = []
@@ -590,10 +803,12 @@ def export_flp(
                 velocity = int(note.velocity_candidate)
                 if not 0 <= key <= 131 or not 0 <= velocity <= 127:
                     raise FLPExportError("a MIDI candidate pitch or velocity is outside FL Studio's supported range")
-                position = _beats_to_ticks(note.onset_beats_candidate, ppq, "MIDI note onset")
-                duration = max(1, _beats_to_ticks(note.duration_beats_candidate, ppq, "MIDI note duration"))
+                position = _beats_to_ticks(note.onset_beats_candidate, ppq, "MIDI note onset", audit=timing_audit)
+                duration = _beats_to_ticks(note.duration_beats_candidate, ppq, "MIDI note duration", positive=True, audit=timing_audit)
                 if position < 0:
                     raise FLPExportError("negative MIDI note onsets are not supported")
+                if position + duration > 0xFFFFFFFF:
+                    raise FLPExportError("a MIDI note end exceeds the supported tick range")
                 note_positions.append(position + duration)
                 expected_notes.append((position, duration, key, velocity, channel_iid, 0x4000))
                 note_records.append(_pack_midi_note_candidate(
@@ -616,14 +831,12 @@ def export_flp(
             playlist_row = plan["playlist_track_index"]
             if playlist_row >= max_tracks:
                 raise FLPExportError("not enough empty FL Studio playlist tracks remain for MIDI candidates")
-            storage_index = _fl_track_event_storage_index(playlist_row, max_tracks)
+            _fl_track_event_storage_index(playlist_row, max_tracks)
             if playlist_row not in named_rows:
-                fl_tracks[storage_index].events.insert(
-                    len(fl_tracks[storage_index].events) - 1,
-                    UnicodeEvent(TrackID.Name, (plan["shared_name"] or midi_name).encode("utf-16-le") + b"\0\0"),
-                )
+                _set_playlist_track_name(arrangement, playlist_row, plan['shared_name'] or midi_name,
+                                         TrackID, UnicodeEvent)
                 named_rows.add(playlist_row)
-            region_start = _beats_to_ticks(region.start_beats_candidate, ppq, "MIDI region start")
+            region_start = _beats_to_ticks(region.start_beats_candidate, ppq, "MIDI region start", audit=timing_audit)
             if region_start < 0:
                 raise FLPExportError("negative MIDI region starts are not supported")
             clip_length = max(note_positions)
@@ -671,20 +884,17 @@ def export_flp(
                 continue
             if region.start_beats is None:
                 raise FLPExportError("an audio region has no recovered start position")
-            start_ticks = _beats_to_ticks(region.start_beats, ppq, "start")
+            start_ticks = _beats_to_ticks(region.start_beats, ppq, "audio start", audit=timing_audit)
             if start_ticks < 0:
                 raise FLPExportError("negative audio region starts are not supported")
             if region.duration_beats is not None:
-                length_ticks = _beats_to_ticks(region.duration_beats, ppq, "duration")
+                length_ticks = _beats_to_ticks(region.duration_beats, ppq, "audio duration", positive=True, audit=timing_audit)
             else:
                 info = source_info[region.source]
-                length_ticks = round(
-                    Fraction(info.frames, info.sample_rate)
-                    * Fraction(str(fl_project.tempo))
-                    * ppq
-                    / 60
+                source_beats = Fraction(info.frames, info.sample_rate) * Fraction(str(fl_project.tempo)) / 60
+                length_ticks = _beats_to_ticks(
+                    str(source_beats), ppq, 'full-source placeholder duration', positive=True, audit=timing_audit,
                 )
-            length_ticks = max(1, length_ticks)
             iid = source_iid[region.source]
             playlist.append({
                 "position": start_ticks,
@@ -711,6 +921,11 @@ def export_flp(
                 "length_basis": "region-duration" if region.duration_beats is not None else "full-source-placeholder",
                 "placement_extent_beats_candidate": region.placement_extent_beats_candidate,
                 "media_file": source_paths[region.source].name,
+                "source_binding": (
+                    'embedded-reference-media-map'
+                    if reference_to_source[region.source].package_member is not None
+                    else 'explicit-external-media-map'
+                ),
             })
 
     if length_policy == "source-full":
@@ -732,6 +947,13 @@ def export_flp(
         )
         flp_tmp.write_bytes(_place_audio_channels_before_playlist(flp_tmp.read_bytes(), expected_channel_count))
         roundtrip = pyflp.parse(str(flp_tmp))
+        checked_tracks = list(roundtrip.arrangements[0].tracks)
+        for index, expected_name in audio_track_names.items():
+            row = _fl_playlist_track_index(index, max_tracks)
+            # Names are inserted before the next TrackID.Data separator;
+            # the reparsed name belongs to the preceding visible row.
+            if checked_tracks[row].name != expected_name:
+                raise FLPExportError('PyFLP round-trip changed an audio playlist track name')
         clock_report = _validate_clock_roundtrip(roundtrip, project)
         channels_by_iid = {channel.iid: channel for channel in roundtrip.channels}
         for source, iid in source_iid.items():
@@ -813,6 +1035,15 @@ def export_flp(
             if actual_notes != expected["_expected_notes"]:
                 raise FLPExportError("PyFLP round-trip changed MIDI candidate note data or channel assignment")
 
+        playlist_record_size = roundtrip_playlist._struct_size
+        playlist_layout_policy = 'legacy-base32'
+        if roundtrip.version.major == 25:
+            flp_tmp.write_bytes(_serialize_fl25_playlist(
+                flp_tmp.read_bytes(), ppq=roundtrip.ppq, tempo_bpm=roundtrip.tempo,
+            ))
+            playlist_record_size = 80
+            playlist_layout_policy = 'fl25-canonical80-explicit-boundaries'
+
         report = {
             "flp_version": str(roundtrip.version),
             **clock_report,
@@ -832,8 +1063,20 @@ def export_flp(
             "midi_candidate_track_rows": len({item["playlist_track_index"] for item in midi_preview_items}),
             "midi_track_fallback_count": sum(item["track_policy_applied"] == "separate-fallback" for item in midi_preview_items),
             "playlist_items": expected_playlist_count,
-            "playlist_record_size": roundtrip_playlist._struct_size,
+            "playlist_record_size": playlist_record_size,
+            "playlist_layout_policy": playlist_layout_policy,
+            "playlist_intermediate_record_size": roundtrip_playlist._struct_size,
+            "playlist_validation": (
+                "PyFLP base32 roundtrip followed by bounded native80 field and event-preservation checks; current output has no native GUI verification"
+                if playlist_record_size == 80 else "PyFLP base32 roundtrip"
+            ),
             "duration_policy": length_policy,
+            "audio_region_mute_policy": {
+                'policy': 'reject-known-muted; unknown is not decoded',
+                'known_unmuted_region_count': sum(r.muted is False for r in regions),
+                'unknown_mute_region_count': sum(r.muted is None for r in regions),
+            },
+            "timing_quantization": timing_audit.to_dict(),
             "compatibility_shim_used": shim_used,
             "project_warnings": list(project.warnings),
             "clock_policy": "project-summary-only",
@@ -856,6 +1099,14 @@ def export_flp(
                 "MSeq text candidates are used as preview labels only; their role as a track or region name is unconfirmed."
             ] if any(" - " in item["display_name"] for item in midi_preview_items) else []),
         }
+        if timing_audit.rounded_by_field:
+            report['warnings'].append(
+                'Some neutral beat positions or durations were rounded to the template PPQ; see timing_quantization for counts and maximum error. Use exact timing policy to reject this loss.'
+            )
+        if any(region.muted is None for region in regions):
+            report['warnings'].append(
+                'Audio region mute state is unknown for some regions; emitted clips use the default active state and may differ from GarageBand playback.'
+            )
         if project.tempo_map or project.time_signatures:
             report["warnings"].append(
                 "Tempo/meter timeline candidates are preserved in the sidecar but are not written as FL timeline changes; only project-level tempo and meter are exported."

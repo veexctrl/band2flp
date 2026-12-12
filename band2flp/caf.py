@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import struct
+import zipfile
 from typing import BinaryIO
 
 
@@ -74,7 +75,7 @@ def inspect_caf_loop_metadata(
             # them without reading bytes into this parser. Some seekable stream
             # wrappers decompress while seeking, so callers must opt in only
             # for streams whose seek skips the payload without reading it.
-            if not allow_data_seek:
+            if not allow_data_seek or isinstance(stream, zipfile.ZipExtFile):
                 break
             try:
                 data_start = stream.tell()
