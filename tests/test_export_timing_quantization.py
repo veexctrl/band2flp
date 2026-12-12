@@ -7,12 +7,17 @@ import unittest
 from unittest.mock import patch
 
 from band2flp.flp_export import (
-    FLPExportError, _TimingAudit, _beats_to_ticks, export_flp,
+    FLPExportError, _TimingAudit, _beats_to_ticks, _validate_playlist_end, export_flp,
 )
 from band2flp.model import Project, MidiNoteCandidate, UnplacedMidiRegionCandidate
 
 
 class ExportTimingQuantizationTests(unittest.TestCase):
+    def test_playlist_end_checks_sum_not_only_individual_fields(self):
+        _validate_playlist_end(0xFFFFFFFE, 1)
+        with self.assertRaisesRegex(FLPExportError, 'clip end'):
+            _validate_playlist_end(0xFFFFFFFF, 1)
+
     def test_exact_representable_beats_are_unchanged(self):
         audit = _TimingAudit('exact')
         self.assertEqual(_beats_to_ticks('1/3', 96, 'start', audit=audit), 32)
@@ -47,6 +52,21 @@ class ExportTimingQuantizationTests(unittest.TestCase):
                            (True, 96), ('4294967296', 1)):
             with self.subTest(value=value, ppq=ppq), self.assertRaises(FLPExportError):
                 _beats_to_ticks(value, ppq, 'start')
+
+    @unittest.skipUnless(os.environ.get('BAND2FLP_TEST_TEMPLATE'), 'local blank FLP template required')
+    def test_midi_clip_endpoint_overflow_publishes_no_output(self):
+        project = Project(tempo_bpm=120, unplaced_midi_regions=[UnplacedMidiRegionCandidate(
+            start_beats_candidate='4294967295/96', label_candidate='Synthetic boundary',
+            notes=[MidiNoteCandidate('0', '1/96', 60, 90, 1, 1, 0)],
+            source_mseq_chunk_index=1, source_placement_chunk_index=2, source_placement_event_index=0,
+        )])
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / 'overflow.flp'
+            with self.assertRaisesRegex(FLPExportError, 'clip end'):
+                export_flp(project, template_path=os.environ['BAND2FLP_TEST_TEMPLATE'],
+                           output_path=target, media_by_reference={}, include_midi_candidates=True)
+            self.assertFalse(target.exists())
+            self.assertFalse(target.with_suffix('.flp.band2flp.json').exists())
 
     @unittest.skipUnless(os.environ.get('BAND2FLP_TEST_TEMPLATE'), 'local blank FLP template required')
     def test_exact_fractional_midi_export_preserves_ticks_and_reports_no_loss(self):

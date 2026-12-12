@@ -34,6 +34,12 @@ does not publish an FLP or its sidecar; a CLI audio-extraction step performed
 before exporting may already have created the separately requested media
 directory.
 
+Audio and MIDI playlist clips also reject a combined start plus length above
+the unsigned 32-bit tick range, even if each field separately fits. This is a
+conservative serialization boundary, not a claim that FL Studio supports all
+timelines below that limit. A synthetic overflowing MIDI export verifies that
+the exporter does not publish an FLP or sidecar on this failure.
+
 The policy covers exported audio starts and selected duration values,
 MIDI candidate region starts, and MIDI candidate note onsets/durations.
 Full-source placeholder durations are audited too, but their timing basis

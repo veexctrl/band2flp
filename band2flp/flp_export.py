@@ -152,6 +152,12 @@ def _beats_to_ticks(value: str, ppq: int, label: str, *, positive: bool = False,
     return ticks
 
 
+def _validate_playlist_end(start: int, length: int) -> None:
+    """Reject clip endpoints outside the unsigned 32-bit timeline domain."""
+    if start + length > 0xFFFFFFFF:
+        raise FLPExportError('a playlist clip end exceeds the supported tick range')
+
+
 def _pack_midi_note_candidate(
     position: int,
     duration: int,
@@ -809,6 +815,7 @@ def export_flp(
             if region_start < 0:
                 raise FLPExportError("negative MIDI region starts are not supported")
             clip_length = max(note_positions)
+            _validate_playlist_end(region_start, clip_length)
             playlist.append({
                 "position": region_start,
                 "pattern_base": 20480,
@@ -864,6 +871,7 @@ def export_flp(
                 length_ticks = _beats_to_ticks(
                     str(source_beats), ppq, 'full-source placeholder duration', positive=True, audit=timing_audit,
                 )
+            _validate_playlist_end(start_ticks, length_ticks)
             iid = source_iid[region.source]
             playlist.append({
                 "position": start_ticks,
