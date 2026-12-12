@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from band2flp.flp_export import (
     FLPExportError, _TimingAudit, _beats_to_ticks, export_flp,
@@ -67,6 +68,30 @@ class ExportTimingQuantizationTests(unittest.TestCase):
             item = report['midi_candidates'][0]
             self.assertEqual(item['position_ticks'], report['ppq'] // 3)
             self.assertEqual(item['length_ticks'], 2 * report['ppq'] // 3)
+
+    @unittest.skipUnless(os.environ.get('BAND2FLP_TEST_TEMPLATE'), 'local blank FLP template required')
+    def test_sidecar_publish_failure_reports_existing_flp_and_preserves_input(self):
+        from band2flp.flp_export import _atomic_publish
+        project = Project(tempo_bpm=120, unplaced_midi_regions=[UnplacedMidiRegionCandidate(
+            start_beats_candidate='0', label_candidate='Synthetic',
+            notes=[MidiNoteCandidate('0', '1', 60, 90, 1, 1, 0)],
+            source_mseq_chunk_index=1, source_placement_chunk_index=2, source_placement_event_index=0,
+        )])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / 'output.flp'
+            original = project.to_dict()
+            def publish(source, destination):
+                if destination.name.endswith('.json'):
+                    raise FLPExportError('synthetic collision')
+                return _atomic_publish(source, destination)
+            with patch('band2flp.flp_export._atomic_publish', side_effect=publish):
+                with self.assertRaisesRegex(FLPExportError, 'FLP was published but its sidecar'):
+                    export_flp(project, template_path=os.environ['BAND2FLP_TEST_TEMPLATE'],
+                               output_path=target, media_by_reference={}, include_midi_candidates=True)
+            self.assertTrue(target.is_file())
+            self.assertFalse((root / 'output.flp.band2flp.json').exists())
+            self.assertEqual(project.to_dict(), original)
 
     @unittest.skipUnless(os.environ.get('BAND2FLP_TEST_TEMPLATE'), 'local blank FLP template required')
     def test_midi_export_reports_loss_and_exact_policy_publishes_no_outputs(self):

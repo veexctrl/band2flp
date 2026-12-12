@@ -1064,7 +1064,16 @@ def export_flp(
         report_tmp.write_text(json.dumps(report, indent=2), encoding="utf-8")
         _atomic_publish(flp_tmp, output)
         flp_tmp = None
-        _atomic_publish(report_tmp, report_path)
+        try:
+            _atomic_publish(report_tmp, report_path)
+        except Exception as exc:
+            # Do not delete the published path: another process could have
+            # replaced it after publication. Report the partial result so the
+            # caller can inspect it and choose a new destination or cleanup.
+            raise FLPExportError(
+                'FLP was published but its sidecar could not be published; '
+                'the output may be incomplete and requires inspection'
+            ) from exc
         report_tmp = None
     except FLPExportError:
         raise
