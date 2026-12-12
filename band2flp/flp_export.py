@@ -777,8 +777,10 @@ def export_flp(
             note_positions: list[int] = []
             expected_notes: list[tuple[int, int, int, int, int, int]] = []
             for note in region.notes:
-                key = int(note.pitch_candidate)
-                velocity = int(note.velocity_candidate)
+                key = note.pitch_candidate
+                velocity = note.velocity_candidate
+                if type(key) is not int or type(velocity) is not int:
+                    raise FLPExportError('a MIDI candidate pitch and velocity must be integer values')
                 if not 0 <= key <= 131 or not 0 <= velocity <= 127:
                     raise FLPExportError("a MIDI candidate pitch or velocity is outside FL Studio's supported range")
                 position = _beats_to_ticks(note.onset_beats_candidate, ppq, "MIDI note onset", audit=timing_audit)

@@ -24,3 +24,8 @@ Zero-velocity note candidates are preserved in the preview and counted in
 the GarageBand source-event meaning is not confirmed and such notes may be
 silent in FL Studio. The count covers only note candidates actually included
 in the preview, not omitted candidates or unrecognized event types.
+
+Pitch and velocity candidates supplied to the exporter must be integer values;
+fractional numbers, booleans and numeric strings are rejected instead of
+being silently converted. This validates the neutral model boundary; it does
+not confirm the GarageBand source-field interpretation.

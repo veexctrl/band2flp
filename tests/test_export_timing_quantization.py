@@ -13,6 +13,22 @@ from band2flp.model import Project, MidiNoteCandidate, UnplacedMidiRegionCandida
 
 
 class ExportTimingQuantizationTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get('BAND2FLP_TEST_TEMPLATE'), 'local blank FLP template required')
+    def test_non_integer_midi_values_are_not_silently_truncated(self):
+        for pitch, velocity in ((60.9, 90), (True, 90), (60, 90.5), (60, '90')):
+            with self.subTest(pitch_type=type(pitch).__name__, velocity_type=type(velocity).__name__), tempfile.TemporaryDirectory() as directory:
+                project = Project(tempo_bpm=120, unplaced_midi_regions=[UnplacedMidiRegionCandidate(
+                    start_beats_candidate='0', label_candidate=None,
+                    notes=[MidiNoteCandidate('0', '1', pitch, velocity, 1, 1, 0)],
+                    source_mseq_chunk_index=1, source_placement_chunk_index=2, source_placement_event_index=0,
+                )])
+                target = Path(directory) / 'invalid.flp'
+                with self.assertRaisesRegex(FLPExportError, 'must be integer'):
+                    export_flp(project, template_path=os.environ['BAND2FLP_TEST_TEMPLATE'],
+                               output_path=target, media_by_reference={}, include_midi_candidates=True)
+                self.assertFalse(target.exists())
+                self.assertFalse(target.with_suffix('.flp.band2flp.json').exists())
+
     def test_playlist_end_checks_sum_not_only_individual_fields(self):
         _validate_playlist_end(0xFFFFFFFE, 1)
         with self.assertRaisesRegex(FLPExportError, 'clip end'):
