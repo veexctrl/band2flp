@@ -44,6 +44,8 @@ class MidiOnlyExportTests(unittest.TestCase):
             "skipped": True,
             "file_count": 0,
             "unresolved_reference_count": 0,
+            "warnings": [],
+            "transcode_timing": [],
         })
 
     def test_midi_only_export_rejects_audio_options(self) -> None:

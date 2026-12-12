@@ -14,6 +14,7 @@ import zlib
 from typing import Any
 
 from .parser import MAX_MEMBER_SIZE, MAX_TOTAL_UNCOMPRESSED, BandFormatError, parse_band
+from .audio_metadata import AudioMetadataError, read_audio_info
 
 
 class MediaExtractionError(ValueError):
@@ -156,6 +157,7 @@ def extract_referenced_audio(
     temp_prefix = f".{destination.name}.band2flp-"
     staging = Path(tempfile.mkdtemp(prefix=temp_prefix, dir=parent))
     extracted: list[dict[str, Any]] = []
+    timing_warnings: list[str] = []
     try:
         selected_sources = [
             (member, None, member_references)
@@ -246,8 +248,15 @@ def extract_referenced_audio(
                     raise MediaExtractionError("could not read a referenced audio source") from exc
                 if total != declared_size:
                     raise MediaExtractionError("audio source size does not match its declared size")
+                transcode_timing = None
                 if to_wav:
                     assert transcoder_path is not None
+                    try:
+                        source_timing = read_audio_info(source_path)
+                    except AudioMetadataError:
+                        # Unsupported/missing timing metadata does not prevent
+                        # the explicitly requested decoder from handling it.
+                        source_timing = None
                     try:
                         result = subprocess.run(
                             [
@@ -273,10 +282,28 @@ def extract_referenced_audio(
                         with wave.open(str(output_path), "rb") as converted:
                             if converted.getnframes() <= 0 or converted.getframerate() <= 0:
                                 raise MediaExtractionError("the WAV transcoder produced empty or invalid audio")
+                            output_frames = converted.getnframes()
+                            output_rate = converted.getframerate()
                     except (OSError, EOFError, wave.Error) as exc:
                         raise MediaExtractionError("the WAV transcoder did not produce a valid PCM WAV file") from exc
                     if output_path.stat().st_size >= MAX_MEMBER_SIZE:
                         raise MediaExtractionError("transcoded WAV exceeds the configured size limit")
+                    same_rate = source_timing is not None and source_timing.sample_rate == output_rate
+                    matches = source_timing.frames == output_frames if same_rate else None
+                    transcode_timing = {
+                        'source_declared_frames': source_timing.frames if source_timing else None,
+                        'source_sample_rate_hz': source_timing.sample_rate if source_timing else None,
+                        'decoded_frames': output_frames,
+                        'decoded_sample_rate_hz': output_rate,
+                        'frame_counts_match_at_same_rate': matches,
+                        'automatic_priming_trim_correction': False,
+                    }
+                    if matches is False and not timing_warnings:
+                        timing_warnings.append(
+                            'Decoded WAV frame count differs from source timing metadata at the same sample rate; '
+                            'codec priming or padding may be retained. No automatic trim correction was applied, '
+                            'and decoded full-source length is not a recovered GarageBand region duration.'
+                        )
                     source_path.unlink()
                 for reference in source_references:
                     extracted.append({
@@ -285,6 +312,7 @@ def extract_referenced_audio(
                         "file": output_name,
                         "size": output_path.stat().st_size if to_wav else total,
                         **({"transcoded_to": "WAVE PCM 16-bit"} if to_wav else {}),
+                        **({'transcode_timing': dict(transcode_timing)} if transcode_timing is not None else {}),
                     })
 
         if destination.exists() or destination.is_symlink():
@@ -301,5 +329,6 @@ def extract_referenced_audio(
         "extracted": extracted,
         "unresolved_audio_reference_count": unresolved_count,
         "ambiguous_external_source_count": ambiguous_external_count,
+        "warnings": timing_warnings,
     }
 

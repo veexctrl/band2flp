@@ -50,6 +50,17 @@ class SyntheticAacCafTests(unittest.TestCase):
             self.assertTrue(all(byte & 128 for byte in data[:-1]))
             self.assertFalse(data[-1] & 128)
 
+    def test_controlled_packet_timing_changes_preserve_coded_audio_bytes(self):
+        baseline = wrap_generated_aac_mp4(fixture())
+        changed = wrap_generated_aac_mp4(fixture(), priming_frames=1024, remainder_frames=128)
+        self.assertEqual(len(baseline), len(changed))
+        marker = changed.index(b'pakt') + 12
+        self.assertEqual(struct.unpack_from('>qqii', changed, marker), (2, 896, 1024, 128))
+        self.assertEqual(baseline[-9:], changed[-9:])
+        for value in (-1, True, 2048):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                wrap_generated_aac_mp4(fixture(), priming_frames=value)
+
     def test_truncation_ambiguity_packet_bounds_and_unsupported_layouts_fail(self):
         invalid = [b'', fixture()[:-1], fixture() + box(b'mdat', b''),
                    fixture(channels=2), fixture(rate=48000),

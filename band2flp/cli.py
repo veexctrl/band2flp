@@ -154,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
                     entry["reference"]: media_root / entry["file"]
                     for entry in extraction.get("extracted", [])
                 }
+                project.warnings.extend(extraction.get('warnings', []))
             report = export_flp(
                 project,
                 template_path=args.template,
@@ -168,6 +169,9 @@ def main(argv: list[str] | None = None) -> int:
                 "skipped": args.midi_only,
                 "file_count": len(extraction.get("extracted", [])),
                 "unresolved_reference_count": extraction.get("unresolved_audio_reference_count", 0),
+                "warnings": list(extraction.get('warnings', [])),
+                "transcode_timing": [entry['transcode_timing'] for entry in extraction.get('extracted', [])
+                                     if 'transcode_timing' in entry],
             }
             _print_json(report)
             return 0
