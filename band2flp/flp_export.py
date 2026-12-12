@@ -595,6 +595,9 @@ def export_flp(
         raise FLPExportError("FLP or report output already exists; choose new paths")
 
     regions = [region for track in project.tracks for region in track.regions if region.kind == "audio"]
+    unsupported_region_count = sum(
+        region.kind != 'audio' for track in project.tracks for region in track.regions
+    )
     midi_region_candidates = list(project.unplaced_midi_regions)
     midi_coverage = _midi_candidate_coverage(project)
     midi_regions = (
@@ -1047,6 +1050,7 @@ def export_flp(
             "midi_candidate_track_rows": len({item["playlist_track_index"] for item in midi_preview_items}),
             "midi_track_fallback_count": sum(item["track_policy_applied"] == "separate-fallback" for item in midi_preview_items),
             "playlist_items": expected_playlist_count,
+            "unsupported_track_region_count": unsupported_region_count,
             "playlist_record_size": playlist_record_size,
             "playlist_layout_policy": playlist_layout_policy,
             "playlist_intermediate_record_size": roundtrip_playlist._struct_size,
@@ -1095,6 +1099,10 @@ def export_flp(
         if zero_velocity_candidates:
             report['warnings'].append(
                 'Some MIDI note candidates have zero velocity; their source event meaning is unconfirmed and they may be silent in the preview.'
+            )
+        if unsupported_region_count:
+            report['warnings'].append(
+                'Some neutral track regions have unsupported kinds and were not exported; inspect the source model for details.'
             )
         if any(region.muted is None for region in regions):
             report['warnings'].append(

@@ -43,6 +43,7 @@ class AudioSharedSourceRoundtripTests(unittest.TestCase):
                     Region(kind="audio", source=reference, start_beats="0", duration_beats="2",
                            placement_extent_beats_candidate="7"),
                     Region(kind="audio", source=reference, start_beats="4", duration_beats="3"),
+                    Region(kind="synthetic unsupported", start_beats="8", duration_beats="1"),
                 ])],
             )
 
@@ -55,6 +56,9 @@ class AudioSharedSourceRoundtripTests(unittest.TestCase):
             sidecar = json.loads((root / result["report"]).read_text(encoding="utf-8"))
 
         self.assertEqual(sidecar["clock_policy"], "project-summary-only")
+        self.assertEqual(sidecar['unsupported_track_region_count'], 1)
+        self.assertTrue(any('unsupported kinds' in warning for warning in sidecar['warnings']))
+        self.assertNotIn('synthetic unsupported', json.dumps(sidecar))
         self.assertEqual(sidecar["source_tempo_map_candidates"], project.tempo_map)
         self.assertEqual(sidecar["source_time_signature_candidates"], project.time_signatures)
         self.assertTrue(any("not written as FL timeline changes" in warning for warning in sidecar["warnings"]))
