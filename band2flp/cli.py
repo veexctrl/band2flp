@@ -172,7 +172,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             report["media_extraction"] = {
                 "skipped": args.midi_only,
-                "file_count": len(extraction.get("extracted", [])),
+                "file_count": len({entry['file'] for entry in extraction.get('extracted', [])}),
+                "resolved_reference_count": len(extraction.get('extracted', [])),
                 "unresolved_reference_count": extraction.get("unresolved_audio_reference_count", 0),
                 "warnings": list(extraction.get('warnings', [])),
                 "transcode_timing": [entry['transcode_timing'] for entry in extraction.get('extracted', [])

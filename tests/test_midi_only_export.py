@@ -43,6 +43,7 @@ class MidiOnlyExportTests(unittest.TestCase):
         self.assertEqual(report["media_extraction"], {
             "skipped": True,
             "file_count": 0,
+            "resolved_reference_count": 0,
             "unresolved_reference_count": 0,
             "warnings": [],
             "transcode_timing": [],

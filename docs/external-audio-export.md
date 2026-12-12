@@ -17,6 +17,12 @@ report distinguishes embedded-reference-media-map from explicit-external-
 media-map. Missing mappings still fail. No reference is silently relabeled as
 embedded and the neutral project is not mutated.
 
+The CLI extraction summary counts unique generated filenames as `file_count`
+and reports `resolved_reference_count` separately. Multiple references can
+share one extracted file; per-reference timing records retain their reference
+indices even when their generated filename is the same. Unresolved references
+are counted independently.
+
 Synthetic CLI tests exercise actual package parsing, source resolution,
 media extraction and FLP serialization without mocked conversion stages.
 The embedded and external cases use identical one-second silent WAV data.
