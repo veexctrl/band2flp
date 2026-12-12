@@ -59,3 +59,9 @@ region duration/trim/loop semantics, native FL Studio load/save and playback.
 Controlled GarageBand fixtures and future native checks are still required.
 No private recording was opened or played; generated media, binaries and
 native logs remain ignored local artifacts.
+
+The wrapper now accepts explicit synthetic priming/remainder declarations
+for [controlled decoder tests](caf-decoded-frame-diagnostics.md). Packet bytes
+remain unchanged and the declared valid count is reduced consistently; no
+MP4 edit or GarageBand convention is inferred. Conversion reports distinguish
+declared and decoded frame counts and warn when they differ at the same rate.

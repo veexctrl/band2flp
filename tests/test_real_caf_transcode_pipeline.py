@@ -12,6 +12,7 @@ import wave
 from fractions import Fraction
 
 from band2flp.cli import main
+from band2flp.audio_metadata import read_audio_info
 from research.scripts.synthetic_aac_caf import wrap_generated_aac_mp4
 from test_parser import make_fixture
 
@@ -34,7 +35,8 @@ class RealCafTranscodePipelineTests(unittest.TestCase):
                                         stderr=subprocess.DEVNULL, timeout=60, shell=False)
                 self.assertEqual(result.returncode, 0, 'synthetic AAC fixture command failed')
             ffmpeg(['-i', str(source), '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '128k', '-f', 'mp4', str(encoded)])
-            caf.write_bytes(wrap_generated_aac_mp4(encoded.read_bytes()))
+            caf.write_bytes(wrap_generated_aac_mp4(encoded.read_bytes(), priming_frames=1024, remainder_frames=512))
+            declared_frames = read_audio_info(caf).frames
             ffmpeg(['-i', str(caf), '-c:a', 'pcm_s16le', '-f', 'wav', str(reference)])
             with wave.open(str(reference), 'rb') as audio:
                 frames, rate = audio.getnframes(), audio.getframerate()
@@ -62,7 +64,20 @@ class RealCafTranscodePipelineTests(unittest.TestCase):
                         self.assertEqual((audio.getnchannels(), audio.getsampwidth(), audio.getframerate(),
                                           audio.getnframes()), (1, 2, rate, frames))
                         self.assertEqual(audio.readframes(frames), expected)
-                    summary = json.loads(stdout.getvalue())['summary']
+                    result = json.loads(stdout.getvalue())
+                    summary = result['summary']
+                    timing = result['media_extraction']['transcode_timing'][0]
+                    self.assertEqual(timing['source_declared_frames'], declared_frames)
+                    self.assertEqual(timing['decoded_frames'], frames)
+                    self.assertEqual(timing['frame_counts_match_at_same_rate'], declared_frames == frames)
+                    self.assertFalse(timing['automatic_priming_trim_correction'])
+                    mismatch = declared_frames != frames
+                    self.assertEqual(bool(result['media_extraction']['warnings']), mismatch)
+                    self.assertEqual(any('Decoded WAV frame count differs' in warning
+                                         for warning in summary['project_warnings']), mismatch)
+                    sidecar = json.loads((case / 'output.flp.band2flp.json').read_text(encoding='utf-8'))
+                    self.assertEqual(any('Decoded WAV frame count differs' in warning
+                                         for warning in sidecar['project_warnings']), mismatch)
                     self.assertEqual(summary['playlist_items'], 1)
                     self.assertEqual(summary['items'][0]['length_ticks'],
                                      max(1, round(Fraction(frames * 2 * summary['ppq'], rate))))

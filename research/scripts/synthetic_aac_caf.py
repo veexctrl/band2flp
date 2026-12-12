@@ -1,7 +1,8 @@
 """Build a narrowly scoped synthetic AAC CAF from a generated audio-only MP4.
 
-Test tooling only, not a general MP4 parser or GarageBand serializer. Packets
-retain every codec frame; no priming/trim metadata is inferred or copied.
+Test tooling only, not a general MP4 parser or GarageBand serializer. All
+coded packets are retained; optional synthetic priming/remainder declarations
+do not trim packet bytes and are never inferred from MP4 or GarageBand edits.
 FFmpeg 7.1 reads AAC CAF cookies but deliberately does not mux AAC to CAF.
 See docs/synthetic-aac-caf-validation.md for format references and limitations.
 """
@@ -45,7 +46,7 @@ def _chunk(tag, payload):
     return tag + len(payload).to_bytes(8, 'big', signed=True) + payload
 
 
-def wrap_generated_aac_mp4(data: bytes) -> bytes:
+def wrap_generated_aac_mp4(data: bytes, *, priming_frames: int = 0, remainder_frames: int = 0) -> bytes:
     """Wrap one generated version-0 AAC sample entry without copying edits.
 
     Only small, ordinary 32-bit boxes, one track, variable packet sizes and
@@ -83,9 +84,15 @@ def wrap_generated_aac_mp4(data: bytes) -> bytes:
     if not all(lengths) or sum(lengths) != len(media):
         raise ValueError('synthetic AAC packets do not cover the media payload')
     desc = struct.pack('>d4sIIIII', rate, b'aac ', 0, 0, 1024, channels, 0)
-    # This fixture intentionally keeps all coded frames. It does not claim
-    # equivalence with the MP4 edit list or GarageBand priming conventions.
-    packets = struct.pack('>qqii', count, count * 1024, 0, 0)
+    # All coded packets remain intact. Optional timing declarations are for
+    # controlled decoder tests, not MP4 or GarageBand edit interpretation.
+    if (type(priming_frames) is not int or type(remainder_frames) is not int
+            or min(priming_frames, remainder_frames) < 0
+            or max(priming_frames, remainder_frames) > 0x7FFFFFFF
+            or priming_frames + remainder_frames >= count * 1024):
+        raise ValueError('invalid synthetic packet timing fields')
+    packets = struct.pack('>qqii', count, count * 1024 - priming_frames - remainder_frames,
+                          priming_frames, remainder_frames)
     packets += b''.join(_packet_size(size) for size in lengths)
     return (b'caff\0\x01\0\0' + _chunk(b'desc', desc) + _chunk(b'kuki', cookie)
             + _chunk(b'pakt', packets) + _chunk(b'data', bytes(4) + media))
