@@ -5,12 +5,26 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import wave
+from contextlib import redirect_stderr
+from io import StringIO
 
 from band2flp.flp_export import FLPExportError, export_flp
 from band2flp.model import Project, Track, Region, MediaReference
 
 
 class AudioMuteExportPolicyTests(unittest.TestCase):
+    def test_cli_rejects_muted_state_before_extraction(self):
+        from band2flp.cli import main
+        project = Project(tracks=[Track(0, regions=[Region(kind='audio', muted=True, duration_beats='1')])])
+        with patch('band2flp.cli.parse_band', return_value=project), \
+             patch('band2flp.cli.extract_referenced_audio') as extract, \
+             patch('band2flp.cli.export_flp') as export, redirect_stderr(StringIO()) as errors:
+            result = main(['export-flp', 'synthetic.band', 'out.flp', '--template', 'blank.flp', '--media-dir', 'media'])
+        self.assertEqual(result, 2)
+        self.assertIn('known muted audio', errors.getvalue())
+        extract.assert_not_called()
+        export.assert_not_called()
+
     def test_known_muted_and_invalid_mute_fail_before_media_reads_or_output(self):
         for value in (True, 1, 'false'):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:

@@ -10,7 +10,7 @@ import sys
 
 from .parser import BandFormatError, parse_band
 from .media import MediaExtractionError, extract_referenced_audio
-from .flp_export import FLPExportError, export_flp
+from .flp_export import FLPExportError, export_flp, _validate_audio_mute_states
 from .model import MediaReference
 
 
@@ -128,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
                         "--midi-only cannot be combined with audio export options"
                     )
                 project.tracks = []
+            _validate_audio_mute_states(project)
             if args.length_policy == "reject-unknown" and any(
                 region.kind == "audio" and region.duration_beats is None
                 for track in project.tracks for region in track.regions

@@ -26,5 +26,6 @@ is inferred. A future controlled native mute/unmute comparison is required
 before implementing faithful muted-clip serialization. Merely omitting muted
 clips would lose arrangement data and is not the intended solution.
 
-The CLI can extract separately requested media before reaching the exporter;
-this guard does not promise to undo that explicit extraction operation.
+The export CLI checks this guard before media extraction, so known-muted or
+invalid audio states fail without creating the requested media directory.
+The separate `extract-audio` command remains an explicit extraction operation.

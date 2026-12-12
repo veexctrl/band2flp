@@ -542,6 +542,18 @@ def _midi_candidate_coverage(project: Project) -> dict[str, Any]:
             'status': 'candidate provenance comparison; not a completeness guarantee'}
 
 
+def _validate_audio_mute_states(project: Project) -> None:
+    """Reject known unsupported mute states before media is extracted."""
+    for track in project.tracks:
+        for region in track.regions:
+            if region.kind != 'audio':
+                continue
+            if region.muted is not None and type(region.muted) is not bool:
+                raise FLPExportError('audio region mute state must be boolean or unknown')
+            if region.muted is True:
+                raise FLPExportError('known muted audio regions cannot be exported faithfully yet; FLP mute encoding is unverified')
+
+
 def export_flp(
     project: Project,
     *,
@@ -586,14 +598,7 @@ def export_flp(
     if not regions and not midi_regions:
         raise FLPExportError("the neutral model contains no supported audio or MIDI candidates to export")
     audio_track_names = _audio_track_names(project)
-    # Do not silently turn a known muted region into an audible clip. No FLP
-    # mute bit is validated yet; a similarly named library property is not
-    # evidence of an encoding. Keep unknown separate from known unmuted.
-    for region in regions:
-        if region.muted is not None and type(region.muted) is not bool:
-            raise FLPExportError('audio region mute state must be boolean or unknown')
-        if region.muted is True:
-            raise FLPExportError('known muted audio regions cannot be exported faithfully yet; FLP mute encoding is unverified')
+    _validate_audio_mute_states(project)
     if length_policy == "reject-unknown" and any(region.duration_beats is None for region in regions):
         raise FLPExportError(
             "one or more GarageBand audio durations are unknown; pass --length-policy source-full "
