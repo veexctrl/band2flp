@@ -601,6 +601,9 @@ def export_flp(
         [region for region in midi_region_candidates if region.notes]
         if include_midi_candidates else []
     )
+    zero_velocity_candidates = sum(
+        note.velocity_candidate == 0 for region in midi_regions for note in region.notes
+    )
     if not regions and not midi_regions:
         raise FLPExportError("the neutral model contains no supported audio or MIDI candidates to export")
     audio_track_names = _audio_track_names(project)
@@ -1033,6 +1036,7 @@ def export_flp(
                 not region.notes for region in midi_region_candidates
             ),
             "midi_candidate_patterns": len(midi_preview_items),
+            "midi_zero_velocity_candidate_count": zero_velocity_candidates,
             "midi_candidate_channels": len(midi_channel_iids),
             "midi_note_channel_candidate_policy": (
                 "not_mapped_to_FL_note_channel_or_color; source status-nibble semantics unconfirmed"
@@ -1085,6 +1089,10 @@ def export_flp(
         if include_midi_candidates and midi_coverage['unrepresented_candidate_count']:
             report['warnings'].append(
                 'Some recognized MIDI note candidates have no represented neutral region note and are omitted from this preview; inspect the source model for provenance.'
+            )
+        if zero_velocity_candidates:
+            report['warnings'].append(
+                'Some MIDI note candidates have zero velocity; their source event meaning is unconfirmed and they may be silent in the preview.'
             )
         if any(region.muted is None for region in regions):
             report['warnings'].append(

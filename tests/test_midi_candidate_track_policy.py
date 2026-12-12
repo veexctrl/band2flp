@@ -92,7 +92,7 @@ class MidiCandidateTrackPolicyTests(unittest.TestCase):
         for index in range(2):
             regions.append(UnplacedMidiRegionCandidate(
                 start_beats_candidate=str(index * 4), label_candidate="Synthetic",
-                notes=[MidiNoteCandidate("0", "1", 60 + index, 64, 1, 8, index)],
+                notes=[MidiNoteCandidate("0", "1", 60 + index, 0 if index == 0 else 64, 1, 8, index)],
                 source_mseq_chunk_index=index + 1, source_placement_chunk_index=8,
                 source_placement_event_index=index,
                 unknown=region(2).unknown,
@@ -140,6 +140,8 @@ class MidiCandidateTrackPolicyTests(unittest.TestCase):
         self.assertEqual(summary["midi_candidates"][0]["length_ticks"], 96)
         self.assertEqual(sidecar["midi_candidates"][0]["source_duration_beats_candidate"], "8")
         self.assertEqual(sidecar['midi_candidate_coverage']['unrepresented_candidate_count'], 1)
+        self.assertEqual(sidecar['midi_zero_velocity_candidate_count'], 1)
+        self.assertTrue(any('zero velocity' in warning for warning in sidecar['warnings']))
         self.assertTrue(any('omitted from this preview' in warning for warning in sidecar['warnings']))
         self.assertEqual(sidecar["midi_candidates"][0]["placement_extent_beats_candidate"], "12")
         self.assertEqual(summary["midi_candidates"][2]["fallback_reason"], "synthetic_missing_link")

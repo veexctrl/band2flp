@@ -17,3 +17,10 @@ omission warning. Missing or malformed raw provenance produces an unavailable
 count, not zero. This comparison does not account for unrecognized event types
 or prove complete musical recovery; it does not expose provenance identifiers
 in the aggregate coverage field.
+
+
+Zero-velocity note candidates are preserved in the preview and counted in
+`midi_zero_velocity_candidate_count`. A nonzero count adds a warning because
+the GarageBand source-event meaning is not confirmed and such notes may be
+silent in FL Studio. The count covers only note candidates actually included
+in the preview, not omitted candidates or unrecognized event types.
