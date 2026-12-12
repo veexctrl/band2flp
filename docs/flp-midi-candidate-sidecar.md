@@ -6,3 +6,14 @@ When present in the neutral model, `source_duration_beats_candidate` and `placem
 
 These MIDI records are hypotheses derived from GarageBand project data. FL Studio editability validates only the generated FLP note structure; it does not confirm GarageBand note, track, or extent semantics.
 
+
+
+## Candidate coverage
+
+The sidecar includes `midi_candidate_coverage`: it compares raw note-candidate
+provenance with notes represented in neutral region candidates and counts raw
+candidates without a represented region note. A nonzero count adds a preview
+omission warning. Missing or malformed raw provenance produces an unavailable
+count, not zero. This comparison does not account for unrecognized event types
+or prove complete musical recovery; it does not expose provenance identifiers
+in the aggregate coverage field.

@@ -524,6 +524,24 @@ def _audio_track_names(project: Project) -> dict[int, str]:
             for index, name in names.items()}
 
 
+def _midi_candidate_coverage(project: Project) -> dict[str, Any]:
+    """Count raw note candidates not represented by a neutral region note."""
+    raw = project.project_data.get('midi_note_event_candidates')
+    if not isinstance(raw, list):
+        return {'raw_candidate_count': None, 'unrepresented_candidate_count': None,
+                'status': 'unavailable: raw candidate inventory not supplied'}
+    represented = {(note.source_chunk_index, note.source_event_index)
+                   for region in project.unplaced_midi_regions for note in region.notes}
+    identities = [(n.get('source_chunk_index'), n.get('source_event_index'))
+                  for n in raw if isinstance(n, dict)]
+    if len(identities) != len(raw) or any(type(a) is not int or type(b) is not int for a, b in identities):
+        return {'raw_candidate_count': len(raw), 'unrepresented_candidate_count': None,
+                'status': 'unavailable: raw candidate provenance is incomplete'}
+    return {'raw_candidate_count': len(raw),
+            'unrepresented_candidate_count': sum(identity not in represented for identity in identities),
+            'status': 'candidate provenance comparison; not a completeness guarantee'}
+
+
 def export_flp(
     project: Project,
     *,
@@ -560,6 +578,7 @@ def export_flp(
 
     regions = [region for track in project.tracks for region in track.regions if region.kind == "audio"]
     midi_region_candidates = list(project.unplaced_midi_regions)
+    midi_coverage = _midi_candidate_coverage(project)
     midi_regions = (
         [region for region in midi_region_candidates if region.notes]
         if include_midi_candidates else []
@@ -996,6 +1015,7 @@ def export_flp(
             "audio_channels": len(source_iid),
             "channel_count": roundtrip.channel_count,
             "midi_region_candidates": len(midi_region_candidates),
+            "midi_candidate_coverage": midi_coverage,
             "midi_region_candidates_without_recognized_notes": sum(
                 not region.notes for region in midi_region_candidates
             ),
@@ -1048,6 +1068,10 @@ def export_flp(
         if timing_audit.rounded_by_field:
             report['warnings'].append(
                 'Some neutral beat positions or durations were rounded to the template PPQ; see timing_quantization for counts and maximum error. Use exact timing policy to reject this loss.'
+            )
+        if include_midi_candidates and midi_coverage['unrepresented_candidate_count']:
+            report['warnings'].append(
+                'Some recognized MIDI note candidates have no represented neutral region note and are omitted from this preview; inspect the source model for provenance.'
             )
         if any(region.muted is None for region in regions):
             report['warnings'].append(

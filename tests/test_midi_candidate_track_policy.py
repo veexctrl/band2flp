@@ -113,6 +113,9 @@ class MidiCandidateTrackPolicyTests(unittest.TestCase):
             unknown=region(2).unknown,
         ))
         project = Project(tempo_bpm=120, time_signature=(4, 4), unplaced_midi_regions=regions)
+        project.project_data['midi_note_event_candidates'] = [
+            {'source_chunk_index': 8, 'source_event_index': index} for index in range(4)
+        ]
         with tempfile.TemporaryDirectory() as directory:
             result = export_flp(project, template_path=os.environ["BAND2FLP_TEST_TEMPLATE"],
                                 output_path=Path(directory) / "synthetic.flp", media_by_reference={},
@@ -136,6 +139,8 @@ class MidiCandidateTrackPolicyTests(unittest.TestCase):
         self.assertEqual(summary["midi_candidates"][0]["placement_extent_beats_candidate"], "12")
         self.assertEqual(summary["midi_candidates"][0]["length_ticks"], 96)
         self.assertEqual(sidecar["midi_candidates"][0]["source_duration_beats_candidate"], "8")
+        self.assertEqual(sidecar['midi_candidate_coverage']['unrepresented_candidate_count'], 1)
+        self.assertTrue(any('omitted from this preview' in warning for warning in sidecar['warnings']))
         self.assertEqual(sidecar["midi_candidates"][0]["placement_extent_beats_candidate"], "12")
         self.assertEqual(summary["midi_candidates"][2]["fallback_reason"], "synthetic_missing_link")
         self.assertTrue(any("unconfirmed" in warning for warning in summary["warnings"]))
